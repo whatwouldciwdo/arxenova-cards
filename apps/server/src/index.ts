@@ -7,6 +7,7 @@ import cors from 'cors';
 import { Server } from 'socket.io';
 import {
   ClientToServerEvents,
+  LeaderboardPeriod,
   PlayerReport,
   ReportReason,
   ServerToClientEvents,
@@ -554,10 +555,13 @@ app.get('/api/rooms', (_req, res) => {
   res.json({ rooms: roomManager.listPublicRooms() });
 });
 
-app.get('/api/leaderboard', async (_req, res) => {
+app.get('/api/leaderboard', async (req, res) => {
   try {
-    const leaderboard = await db.getMultiplayerLeaderboard(25);
-    res.json({ leaderboard });
+    const rawPeriod = typeof req.query.period === 'string' ? req.query.period.toLowerCase() : 'all';
+    const period: LeaderboardPeriod =
+      rawPeriod === 'daily' || rawPeriod === 'weekly' ? rawPeriod : 'all';
+    const leaderboard = await db.getMultiplayerLeaderboard(25, period);
+    res.json({ period, leaderboard });
   } catch (err) {
     console.error('[API] GET /api/leaderboard error:', err);
     res.status(500).json({ error: 'Gagal memuat papan peringkat.' });

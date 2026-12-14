@@ -3,6 +3,7 @@ import type {
   FriendshipStatus,
   InviteCandidate,
   LeaderboardEntry,
+  LeaderboardPeriod,
   PlayerReport,
   PublicPlayerProfile,
   ReportReason,
@@ -187,7 +188,10 @@ export const api = {
   listPublicRooms() {
     return request<{ rooms: RoomSummary[] }>('/api/rooms');
   },
-  getLeaderboard() {
-    return request<{ leaderboard: LeaderboardEntry[] }>('/api/leaderboard');
+  getLeaderboard(period: LeaderboardPeriod = 'all') {
+    const qs = `?period=${encodeURIComponent(period)}`;
+    return request<{ period: LeaderboardPeriod; leaderboard: LeaderboardEntry[] }>(
+      `/api/leaderboard${qs}`,
+    );
   },
 };

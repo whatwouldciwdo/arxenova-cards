@@ -53,6 +53,7 @@ interface RoomMember {
   displayName: string;
   avatar: string;
   isBot: boolean;
+  autopilot?: boolean;
   botDifficulty?: BotDifficulty;
   chips: number;
   socketId: string | null;
@@ -75,6 +76,7 @@ interface CapsaRoom {
   countdownSeconds: number | null;
   countdownTimer?: ReturnType<typeof setInterval>;
   quickMatchTimer?: ReturnType<typeof setTimeout>;
+  idleCleanupTimer?: ReturnType<typeof setTimeout>;
   prePlayShowDeadline: number | null;
   prePlayShowTimer?: ReturnType<typeof setTimeout>;
   botShowTimers: ReturnType<typeof setTimeout>[];
@@ -319,22 +321,7 @@ export class RoomManager {
           room.members.find((m) => m.playerId === user.id) ??
           room.waitingQueue.find((m) => m.playerId === user.id);
         if (member) {
-          if (member.disconnectTimer) {
-            clearTimeout(member.disconnectTimer);
-            member.disconnectTimer = undefined;
-          }
-          member.socketId = socket.id;
-          member.isConnected = true;
-          if (room.engine) {
-            const seat = room.engine.seats.find((s) => s.playerId === user.id);
-            if (seat) seat.isConnected = true;
-          }
-          socket.join(room.roomId);
-          this.broadcastRoomState(room);
-          this.io.to(room.roomId).emit('room:event', {
-            name: 'player_reconnected',
-            data: { playerId: user.id, displayName: member.displayName },
-          });
+          this.restoreMemberConnection(room, member, socket);
         }
       }
     }
@@ -362,7 +349,7 @@ export class RoomManager {
         this.leaveCurrentRoom(socket, user.id);
 
         const roomId = `room_${crypto.randomUUID().slice(0, 8)}`;
-        const inviteCode = payload.mode === 'private' ? this.generateInviteCode() : undefined;
+        const inviteCode = payload.mode !== 'bot' ? this.generateInviteCode() : undefined;
 
         const room: CapsaRoom = {
           roomId,
@@ -442,10 +429,7 @@ export class RoomManager {
           room.members.find((m) => m.playerId === user.id) ??
           room.waitingQueue.find((m) => m.playerId === user.id);
         if (existing) {
-          existing.socketId = socket.id;
-          existing.isConnected = true;
-          socket.join(room.roomId);
-          this.broadcastRoomState(room);
+          this.restoreMemberConnection(room, existing, socket);
           ack({ ok: true, roomId: room.roomId });
           return;
         }
@@ -497,7 +481,7 @@ export class RoomManager {
           this.leaveCurrentRoom(socket, user.id);
           room.members.push(newMember);
         } else {
-          const botIdx = room.members.findIndex((m) => m.isBot);
+          const botIdx = room.members.findIndex((m) => m.isBot && !m.autopilot);
           if (botIdx >= 0) {
             this.leaveCurrentRoom(socket, user.id);
             room.members[botIdx] = newMember;
@@ -607,8 +591,10 @@ export class RoomManager {
         this.leaveCurrentRoom(socket, user.id);
         const freshUser = (await this.db.getUserById(user.id)) ?? user;
         const roomId = `room_${crypto.randomUUID().slice(0, 8)}`;
+        const inviteCode = this.generateInviteCode();
         const room: CapsaRoom = {
           roomId,
+          inviteCode,
           mode: 'public',
           name: `Quick Table #${crypto.randomInt(100, 999)}`,
           hostId: freshUser.id,
@@ -638,6 +624,7 @@ export class RoomManager {
           turnDeadline: null,
         };
         this.rooms.set(roomId, room);
+        this.inviteIndex.set(inviteCode, roomId);
         this.userRoomMap.set(freshUser.id, roomId);
         socket.join(roomId);
         this.broadcastRoomState(room);
@@ -1007,18 +994,23 @@ export class RoomManager {
 
       const waitingMember = room.waitingQueue.find((m) => m.playerId === user.id);
       if (waitingMember) {
+        // Ignore stale disconnect from an older socket if user already reconnected on a newer socket
+        if (waitingMember.socketId && waitingMember.socketId !== socket.id) return;
         waitingMember.isConnected = false;
         waitingMember.socketId = null;
+        if (waitingMember.disconnectTimer) clearTimeout(waitingMember.disconnectTimer);
         waitingMember.disconnectTimer = setTimeout(() => {
           if (waitingMember.isConnected) return;
           const stillInRoom = this.rooms.get(room.roomId);
           if (stillInRoom) this.removeMemberFromRoom(stillInRoom, user.id);
-        }, 30_000);
+        }, 60_000);
         return;
       }
 
       const member = room.members.find((m) => m.playerId === user.id);
       if (!member) return;
+      // Ignore stale disconnect if user already reconnected on a new socket
+      if (member.socketId && member.socketId !== socket.id) return;
 
       member.isConnected = false;
       member.socketId = null;
@@ -1028,7 +1020,8 @@ export class RoomManager {
       }
       this.broadcastRoomState(room);
 
-      // 60-second grace period before removing from waiting room or converting to autopilot
+      if (member.disconnectTimer) clearTimeout(member.disconnectTimer);
+      // 60-second grace period before removing from waiting room or converting to recoverable autopilot
       member.disconnectTimer = setTimeout(() => {
         if (member.isConnected) return;
         const stillInRoom = this.rooms.get(room.roomId);
@@ -1037,15 +1030,26 @@ export class RoomManager {
         if (!stillInRoom.engine || stillInRoom.engine.phase === 'WAITING') {
           this.removeMemberFromRoom(stillInRoom, user.id);
         } else {
-          // Convert seat to temporary bot autopilot so the table never stalls
+          // Convert seat to temporary bot autopilot so the table never stalls;
+          // human remains mapped in userRoomMap and can reclaim their seat anytime while room is alive.
+          member.autopilot = true;
           member.isBot = true;
           member.botDifficulty = 'medium';
           const seat = stillInRoom.engine.seats.find((s) => s.playerId === user.id);
           if (seat) {
             seat.isBot = true;
             seat.botDifficulty = 'medium';
+            seat.isConnected = false;
           }
-          this.scheduleNextAction(stillInRoom);
+          this.broadcastRoomState(stillInRoom);
+          if (
+            stillInRoom.engine.phase === 'PLAYING' &&
+            seat &&
+            stillInRoom.engine.currentTurnSeat === seat.seatIndex
+          ) {
+            this.scheduleNextAction(stillInRoom);
+          }
+          this.scheduleIdleCleanupIfAbandoned(stillInRoom);
         }
       }, 60_000);
     });
@@ -1141,12 +1145,13 @@ export class RoomManager {
     }
 
     if (roundResult) {
-      const humanCount = room.members.filter((m) => !m.isBot).length;
+      const humanCount = room.members.filter((m) => !m.isBot || m.autopilot).length;
       const isMultiplayer = humanCount >= 2;
 
       for (const s of roundResult.settlements) {
         const seat = nextState.seats[s.seatIndex];
-        if (!seat || seat.isBot) continue;
+        const member = seat ? room.members.find((m) => m.playerId === seat.playerId) : undefined;
+        if (!seat || (seat.isBot && !member?.autopilot)) continue;
         try {
           const rec = await this.db.recordCapsaRound(seat.playerId, {
             isMultiplayer,
@@ -1155,7 +1160,6 @@ export class RoomManager {
             chipDelta: s.chipDelta,
             newChips: s.newChips,
           });
-          const member = room.members.find((m) => m.playerId === seat.playerId);
           if (rec && member?.socketId) {
             this.io.to(member.socketId).emit('wallet:updated', {
               chips: rec.user.chips,
@@ -1178,6 +1182,7 @@ export class RoomManager {
         name: 'round_result',
         data: roundResult,
       });
+      this.scheduleIdleCleanupIfAbandoned(room);
       return;
     }
 
@@ -1451,7 +1456,7 @@ export class RoomManager {
         continue;
       }
 
-      const botIdx = room.members.findIndex((m) => m.isBot);
+      const botIdx = room.members.findIndex((m) => m.isBot && !m.autopilot);
       if (botIdx >= 0) {
         room.members[botIdx] = waiter;
         if (room.engine && room.engine.seats[botIdx]) {
@@ -1497,7 +1502,7 @@ export class RoomManager {
       if (removed?.disconnectTimer) clearTimeout(removed.disconnectTimer);
       room.waitingQueue.splice(waitingIdx, 1);
 
-      const seatedHumans = room.members.filter((m) => !m.isBot);
+      const seatedHumans = room.members.filter((m) => !m.isBot || m.autopilot);
       if (seatedHumans.length === 0 && room.waitingQueue.length === 0) {
         this.clearRoomTimers(room);
         if (room.inviteCode) this.inviteIndex.delete(room.inviteCode);
@@ -1511,7 +1516,9 @@ export class RoomManager {
     const member = room.members.find((m) => m.playerId === userId);
     if (member?.disconnectTimer) clearTimeout(member.disconnectTimer);
 
-    const remainingSeatedHumans = room.members.filter((m) => !m.isBot && m.playerId !== userId);
+    const remainingSeatedHumans = room.members.filter(
+      (m) => (!m.isBot || m.autopilot) && m.playerId !== userId,
+    );
 
     if (remainingSeatedHumans.length === 0 && room.waitingQueue.length === 0) {
       this.clearRoomTimers(room);
@@ -1533,6 +1540,7 @@ export class RoomManager {
       }
       this.broadcastRoomState(room);
     } else if (member) {
+      member.autopilot = false;
       member.isBot = true;
       member.botDifficulty = 'medium';
       member.socketId = null;
@@ -1555,9 +1563,102 @@ export class RoomManager {
     });
   }
 
+  private restoreMemberConnection(room: CapsaRoom, member: RoomMember, socket: TypedSocket): void {
+    if (member.disconnectTimer) {
+      clearTimeout(member.disconnectTimer);
+      member.disconnectTimer = undefined;
+    }
+    if (room.idleCleanupTimer) {
+      clearTimeout(room.idleCleanupTimer);
+      room.idleCleanupTimer = undefined;
+    }
+
+    const wasAutopilot = Boolean(member.autopilot);
+    member.socketId = socket.id;
+    member.isConnected = true;
+    if (wasAutopilot) {
+      member.autopilot = false;
+      member.isBot = false;
+      member.botDifficulty = undefined;
+    }
+
+    let reclaimedActiveTurn = false;
+    if (room.engine) {
+      const seat = room.engine.seats.find((s) => s.playerId === member.playerId);
+      if (seat) {
+        seat.isConnected = true;
+        if (wasAutopilot) {
+          seat.isBot = false;
+          seat.botDifficulty = undefined;
+          if (room.engine.phase === 'PLAYING' && room.engine.currentTurnSeat === seat.seatIndex) {
+            reclaimedActiveTurn = true;
+          }
+        }
+      }
+    }
+
+    socket.join(room.roomId);
+    if (reclaimedActiveTurn) {
+      this.scheduleNextAction(room);
+    }
+    this.broadcastRoomState(room);
+    this.io.to(room.roomId).emit('room:event', {
+      name: 'player_reconnected',
+      data: {
+        playerId: member.playerId,
+        displayName: member.displayName,
+        wasAutopilot,
+      },
+    });
+  }
+
+  private scheduleIdleCleanupIfAbandoned(room: CapsaRoom): void {
+    const anyHumanConnected =
+      room.members.some((m) => (!m.isBot || m.autopilot) && m.isConnected) ||
+      room.waitingQueue.some((w) => w.isConnected);
+    if (anyHumanConnected) {
+      if (room.idleCleanupTimer) {
+        clearTimeout(room.idleCleanupTimer);
+        room.idleCleanupTimer = undefined;
+      }
+      return;
+    }
+    if (room.idleCleanupTimer) return;
+    // Keep abandoned room alive for 3 minutes so disconnected players can still reclaim, then clean up
+    room.idleCleanupTimer = setTimeout(() => {
+      room.idleCleanupTimer = undefined;
+      const liveRoom = this.rooms.get(room.roomId);
+      if (!liveRoom) return;
+      const stillAnyHuman =
+        liveRoom.members.some((m) => (!m.isBot || m.autopilot) && m.isConnected) ||
+        liveRoom.waitingQueue.some((w) => w.isConnected);
+      if (stillAnyHuman) return;
+
+      for (const m of liveRoom.members) {
+        if (m.disconnectTimer) clearTimeout(m.disconnectTimer);
+        if (this.userRoomMap.get(m.playerId) === liveRoom.roomId) {
+          this.userRoomMap.delete(m.playerId);
+        }
+      }
+      for (const w of liveRoom.waitingQueue) {
+        if (w.disconnectTimer) clearTimeout(w.disconnectTimer);
+        if (this.userRoomMap.get(w.playerId) === liveRoom.roomId) {
+          this.userRoomMap.delete(w.playerId);
+        }
+      }
+      this.clearRoomTimers(liveRoom);
+      if (liveRoom.inviteCode) this.inviteIndex.delete(liveRoom.inviteCode);
+      this.rooms.delete(liveRoom.roomId);
+    }, 3 * 60_000);
+  }
+
   private clearRoomTimers(room: CapsaRoom): void {
     this.clearPrePlayTimers(room);
     this.clearQuickMatchTimer(room);
+    if (room.idleCleanupTimer) {
+      clearTimeout(room.idleCleanupTimer);
+      room.idleCleanupTimer = undefined;
+    }
     if (room.countdownTimer) {
       clearInterval(room.countdownTimer);
       room.countdownTimer = undefined;

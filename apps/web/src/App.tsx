@@ -1,4 +1,4 @@
-import { useEffect } from 'react';
+import { useEffect, useRef } from 'react';
 import { AuthScreen } from './components/AuthScreen';
 import { CapsaTable } from './components/CapsaTable';
 import { LandscapeGuard } from './components/LandscapeGuard';
@@ -11,12 +11,15 @@ export function App() {
   const {
     user,
     authLoading,
+    socketConnected,
     activeRoom,
+    pendingJoinCode,
     incomingInvite,
     lang,
     tableTheme,
     toast,
     clearToast,
+    clearPendingJoinCode,
     dismissIncomingInvite,
     joinRoom,
     showToast,
@@ -25,10 +28,43 @@ export function App() {
   } = useAppStore();
   const viewport = useViewportMode();
   const isSlate = tableTheme === 'slate';
+  const attemptedJoinRef = useRef<string | null>(null);
 
   useEffect(() => {
     void hydrateAuth();
   }, [hydrateAuth]);
+
+  // Auto-join room when opened via shareable invite link (?join=CODE)
+  useEffect(() => {
+    if (!user || !socketConnected || !pendingJoinCode) return;
+    if (attemptedJoinRef.current === pendingJoinCode) return;
+    attemptedJoinRef.current = pendingJoinCode;
+
+    const code = pendingJoinCode;
+    clearPendingJoinCode();
+
+    const payload = code.startsWith('room_') ? { roomId: code } : { inviteCode: code };
+    void joinRoom(payload)
+      .then(() => {
+        showToast(
+          lang === 'id'
+            ? `Berhasil bergabung ke meja (${code})!`
+            : `Joined table via invite link (${code})!`,
+        );
+      })
+      .catch((err) => {
+        showToast(
+          err instanceof Error
+            ? err.message
+            : lang === 'id'
+              ? `Gagal masuk meja ${code}.`
+              : `Could not join table ${code}.`,
+        );
+      })
+      .finally(() => {
+        attemptedJoinRef.current = null;
+      });
+  }, [user, socketConnected, pendingJoinCode, clearPendingJoinCode, joinRoom, showToast, lang]);
 
   // Global UI SFX handler: plays crisp menu_click on every menu button,
   // distinct enter_game sound when entering a game table, and soft card_select on cards.

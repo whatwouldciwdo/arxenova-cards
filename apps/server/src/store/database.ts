@@ -9,6 +9,7 @@ import {
   getLevelProgress,
   getTotalXpForLevel,
   LeaderboardEntry,
+  LeaderboardPeriod,
   PlayerReport,
   PlayerRoomPresence,
   PublicPlayerProfile,
@@ -33,11 +34,22 @@ interface StoredFriendship {
   updatedAt: string;
 }
 
+interface StoredMatchRecord {
+  id: string;
+  userId: string;
+  gameType: 'capsa' | 'holdem';
+  isMultiplayer: boolean;
+  won: boolean;
+  chipDelta: number;
+  playedAt: string;
+}
+
 interface JsonDbSchema {
   users: Record<string, StoredUser>;
   emailIndex: Record<string, string>; // lowercased email -> userId
   usernameIndex: Record<string, string>; // lowercased username -> userId
   transactions: WalletTransaction[];
+  matchRecords: StoredMatchRecord[];
   reports: PlayerReport[];
   blocks: Record<string, string[]>; // blockerId -> blockedId[]
   friendships: StoredFriendship[];
@@ -160,6 +172,7 @@ export class Database {
     emailIndex: {},
     usernameIndex: {},
     transactions: [],
+    matchRecords: [],
     reports: [],
     blocks: {},
     friendships: [],
@@ -299,10 +312,23 @@ export class Database {
       );
       CREATE INDEX IF NOT EXISTS idx_friendships_addressee ON friendships (addressee_id, status);
       CREATE INDEX IF NOT EXISTS idx_friendships_requester ON friendships (requester_id, status);
+
+      CREATE TABLE IF NOT EXISTS match_records (
+        id TEXT PRIMARY KEY,
+        user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        game_type TEXT NOT NULL DEFAULT 'capsa',
+        is_multiplayer BOOLEAN NOT NULL DEFAULT true,
+        won BOOLEAN NOT NULL DEFAULT false,
+        chip_delta BIGINT NOT NULL DEFAULT 0,
+        played_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+      );
+      CREATE INDEX IF NOT EXISTS idx_match_records_lb
+        ON match_records (is_multiplayer, game_type, played_at DESC);
     `);
 
     await this.backfillMissingPgUsernames();
     await this.backfillMissingPgXp();
+    await this.backfillPgMatchRecords();
     await this.pool.query(`
       CREATE UNIQUE INDEX IF NOT EXISTS idx_users_username_lower
         ON users (LOWER(username))
@@ -380,6 +406,28 @@ export class Database {
     }
   }
 
+  private async backfillPgMatchRecords(): Promise<void> {
+    if (!this.pool) return;
+    const countRes = await this.pool.query('SELECT COUNT(*)::int AS cnt FROM match_records');
+    const existing = Number(countRes.rows[0]?.cnt ?? 0);
+    if (existing > 0) return;
+
+    await this.pool.query(`
+      INSERT INTO match_records (id, user_id, game_type, is_multiplayer, won, chip_delta, played_at)
+      SELECT
+        'mr_' || wt.id,
+        wt.user_id,
+        'capsa',
+        (COALESCE(wt.note, '') ILIKE '%Multiplayer%'),
+        (wt.reason = 'round_win'),
+        wt.delta,
+        wt.created_at
+      FROM wallet_transactions wt
+      WHERE wt.reason IN ('round_win', 'round_loss')
+      ON CONFLICT (id) DO NOTHING
+    `);
+  }
+
   async generateUniqueUsername(seed: string): Promise<string> {
     const base = deriveUsernameBase(seed);
     if (!(await this.getUserByUsername(base))) {
@@ -430,6 +478,7 @@ export class Database {
             emailIndex,
             usernameIndex,
             transactions: Array.isArray(parsed.transactions) ? parsed.transactions : [],
+            matchRecords: Array.isArray(parsed.matchRecords) ? parsed.matchRecords : [],
             reports: Array.isArray(parsed.reports) ? parsed.reports : [],
             blocks,
             friendships: Array.isArray(parsed.friendships) ? parsed.friendships : [],
@@ -762,6 +811,13 @@ export class Database {
     user.level = Math.max(user.level, getLevelProgress(user.xp).level);
 
     const saved = await this.saveUser(user);
+    await this.logMatchRecord({
+      userId: saved.id,
+      gameType: 'capsa',
+      isMultiplayer: opts.isMultiplayer,
+      won: opts.won,
+      chipDelta: Math.floor(opts.chipDelta),
+    });
     if (opts.chipDelta !== 0) {
       await this.logTransaction({
         userId: saved.id,
@@ -1465,11 +1521,128 @@ export class Database {
     };
   }
 
+  async logMatchRecord(input: {
+    userId: string;
+    gameType: 'capsa' | 'holdem';
+    isMultiplayer: boolean;
+    won: boolean;
+    chipDelta: number;
+  }): Promise<void> {
+    const rec: StoredMatchRecord = {
+      id: `mr_${crypto.randomUUID()}`,
+      userId: input.userId,
+      gameType: input.gameType,
+      isMultiplayer: input.isMultiplayer,
+      won: input.won,
+      chipDelta: Math.trunc(input.chipDelta),
+      playedAt: new Date().toISOString(),
+    };
+
+    if (!this.pool) {
+      this.data.matchRecords.unshift(rec);
+      if (this.data.matchRecords.length > 5000) {
+        this.data.matchRecords = this.data.matchRecords.slice(0, 5000);
+      }
+      this.saveJson();
+      return;
+    }
+
+    await this.pool.query(
+      `INSERT INTO match_records (id, user_id, game_type, is_multiplayer, won, chip_delta, played_at)
+       VALUES ($1, $2, $3, $4, $5, $6, $7)`,
+      [rec.id, rec.userId, rec.gameType, rec.isMultiplayer, rec.won, rec.chipDelta, rec.playedAt],
+    );
+  }
+
   /**
    * Leaderboard strictly includes multiplayer games only (excludes vs Bot).
+   * Supports Daily (last 24h), Weekly (last 7 days), and All-Time.
    */
-  async getMultiplayerLeaderboard(limit = 20): Promise<LeaderboardEntry[]> {
+  async getMultiplayerLeaderboard(
+    limit = 20,
+    period: LeaderboardPeriod = 'all',
+  ): Promise<LeaderboardEntry[]> {
     const safeLimit = Math.min(100, Math.max(1, limit));
+
+    if (period === 'daily' || period === 'weekly') {
+      const windowMs = period === 'daily' ? 24 * 60 * 60 * 1000 : 7 * 24 * 60 * 60 * 1000;
+      const sinceIso = new Date(Date.now() - windowMs).toISOString();
+
+      if (!this.pool) {
+        const sinceMs = Date.now() - windowMs;
+        const agg = new Map<string, { wins: number; played: number; netChips: number }>();
+        for (const rec of this.data.matchRecords) {
+          if (!rec.isMultiplayer) continue;
+          if (new Date(rec.playedAt).getTime() < sinceMs) continue;
+          const prev = agg.get(rec.userId) ?? { wins: 0, played: 0, netChips: 0 };
+          prev.played += 1;
+          if (rec.won) prev.wins += 1;
+          prev.netChips += rec.chipDelta;
+          agg.set(rec.userId, prev);
+        }
+
+        const rows = [...agg.entries()]
+          .map(([userId, s]) => {
+            const u = this.data.users[userId];
+            if (!u) return null;
+            return { u, ...s };
+          })
+          .filter((x): x is { u: StoredUser; wins: number; played: number; netChips: number } =>
+            Boolean(x),
+          );
+
+        rows.sort((a, b) => {
+          if (b.wins !== a.wins) return b.wins - a.wins;
+          if (b.netChips !== a.netChips) return b.netChips - a.netChips;
+          return b.u.chips - a.u.chips;
+        });
+
+        return rows.slice(0, safeLimit).map((r, idx) => ({
+          rank: idx + 1,
+          userId: r.u.id,
+          username: r.u.username,
+          displayName: r.u.displayName,
+          avatar: r.u.avatar,
+          wins: r.wins,
+          played: r.played,
+          winRate: Math.round((r.wins / Math.max(1, r.played)) * 100),
+          chips: r.u.chips,
+          netChips: r.netChips,
+        }));
+      }
+
+      const res = await this.pool.query(
+        `SELECT u.id, u.username, u.display_name, u.avatar, u.chips,
+                COUNT(*)::int AS mp_played,
+                SUM(CASE WHEN m.won THEN 1 ELSE 0 END)::int AS mp_won,
+                COALESCE(SUM(m.chip_delta), 0)::bigint AS net_chips
+         FROM match_records m
+         JOIN users u ON u.id = m.user_id
+         WHERE m.is_multiplayer = true
+           AND m.played_at >= $1::timestamptz
+         GROUP BY u.id, u.username, u.display_name, u.avatar, u.chips
+         ORDER BY mp_won DESC, net_chips DESC, u.chips DESC
+         LIMIT $2`,
+        [sinceIso, safeLimit],
+      );
+
+      return res.rows.map((r, idx) => {
+        const wins = Number(r.mp_won ?? 0);
+        const played = Number(r.mp_played ?? 0);
+        return {
+          rank: idx + 1,
+          userId: String(r.id),
+          username: r.username ? String(r.username) : undefined,
+          displayName: String(r.display_name),
+          avatar: String(r.avatar),
+          wins,
+          played,
+          winRate: Math.round((wins / Math.max(1, played)) * 100),
+          chips: Number(r.chips ?? 0),
+          netChips: Number(r.net_chips ?? 0),
+        };
+      });
+    }
 
     if (!this.pool) {
       const eligible = Object.values(this.data.users).filter(

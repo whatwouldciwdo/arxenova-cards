@@ -4,6 +4,7 @@ import {
   CapsaRoundResult,
   CardId,
   evaluateCombo,
+  findLegalPlays,
   getHintCombo,
   ReportReason,
   scanHandCombos,
@@ -14,8 +15,10 @@ import {
 } from '@arxenova/engine';
 import { api } from '../lib/api';
 import { copy } from '../lib/i18n';
+import { buildRoomInviteUrl, copyTextToClipboard } from '../lib/roomLink';
 import { useViewportMode } from '../lib/useViewportMode';
 import { useAppStore } from '../store/useAppStore';
+import { CapsaTutorialModal } from './CapsaTutorialModal';
 import { InvitePlayerModal } from './InvitePlayerModal';
 import { PlayingCard } from './PlayingCard';
 import { PlayerProfileModal, PlayerProfileTarget } from './PlayerProfileModal';
@@ -48,6 +51,8 @@ export function CapsaTable() {
   const {
     user,
     token,
+    socketConnected,
+    reconnecting,
     activeRoom,
     lastXpGain,
     chatMessages,
@@ -55,10 +60,12 @@ export function CapsaTable() {
     lang,
     soundEnabled,
     fourColorDeck,
+    autoPassEnabled,
     tableTheme,
     cardStyle,
     toggleSound,
     toggleFourColorDeck,
+    toggleAutoPass,
     toggleTableTheme,
     toggleCardStyle,
     playCards,
@@ -101,10 +108,16 @@ export function CapsaTable() {
   const roundModalTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const clearFlightTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
-  // In-table Player Profile (View Profile, Add Friend, Block, Report) & Invite UI state
+  // In-table Player Profile (View Profile, Add Friend, Block, Report) & Invite / Tutorial / Shortcuts state
   const [profileTarget, setProfileTarget] = useState<PlayerProfileTarget | null>(null);
   const [showMyProfile, setShowMyProfile] = useState(false);
   const [showInviteModal, setShowInviteModal] = useState(false);
+  const [showTutorialModal, setShowTutorialModal] = useState(false);
+  const [showShortcutsModal, setShowShortcutsModal] = useState(false);
+  const [autoPassing, setAutoPassing] = useState(false);
+  const lastAutoPassKeyRef = useRef<string | null>(null);
+  const hintCycleIdxRef = useRef<number>(-1);
+  const lastHintTurnKeyRef = useRef<string>('');
   const [reportTarget, setReportTarget] = useState<{ playerId: string; displayName: string } | null>(
     null,
   );
@@ -248,17 +261,93 @@ export function CapsaTable() {
     }
   }, [state?.myPendingShowDecision, state?.roundNumber]);
 
-  useEffect(() => {
-    function onKeyDown(e: KeyboardEvent) {
-      if (e.key === 'Escape') {
-        setMenuOpen(false);
-        setChatOpen(false);
-        setProfileTarget(null);
-        setShowMyProfile(false);
-        setShowInviteModal(false);
-        setReportTarget(null);
-      }
+  const legalPlays = useMemo(() => {
+    if (!state || state.phase !== 'PLAYING' || activeRoom?.isWaiting || state.mySeatIndex === null) {
+      return [];
     }
+    return findLegalPlays(state.myHand, state.tablePlay?.combo ?? null, state.mustInclude3D);
+  }, [
+    state?.phase,
+    state?.myHand,
+    state?.tablePlay,
+    state?.mustInclude3D,
+    activeRoom?.isWaiting,
+    state?.mySeatIndex,
+  ]);
+
+  const hasLegalPlay = legalPlays.length > 0;
+
+  // Auto-Pass when enabled, it is our turn, a table play exists, and zero legal combos exist
+  useEffect(() => {
+    const waiting = Boolean(activeRoom?.isWaiting || state?.mySeatIndex === null);
+    const myTurnNow =
+      !waiting && state?.phase === 'PLAYING' && state.currentTurnSeat === state.mySeatIndex;
+    const canPassNow = myTurnNow && state?.tablePlay !== null;
+    const countingDownNow = Boolean(activeRoom?.countdownSeconds && activeRoom.countdownSeconds > 0);
+
+    if (
+      !autoPassEnabled ||
+      !canPassNow ||
+      hasLegalPlay ||
+      submitting ||
+      countingDownNow ||
+      isDealing ||
+      !state
+    ) {
+      setAutoPassing(false);
+      return;
+    }
+
+    const turnKey = `${state.roundNumber}:${state.version}`;
+    if (lastAutoPassKeyRef.current === turnKey) return;
+
+    setAutoPassing(true);
+    const timer = setTimeout(() => {
+      lastAutoPassKeyRef.current = turnKey;
+      setSubmitting(true);
+      void passTurn()
+        .then((res) => {
+          if (res.ok) {
+            setSelected([]);
+            showToast(
+              lang === 'id'
+                ? 'Auto-Pass: tidak ada kombinasi legal.'
+                : 'Auto-passed (no legal combo).',
+            );
+          }
+        })
+        .finally(() => {
+          setSubmitting(false);
+          setAutoPassing(false);
+        });
+    }, 900);
+
+    return () => {
+      clearTimeout(timer);
+      setAutoPassing(false);
+    };
+  }, [
+    autoPassEnabled,
+    activeRoom?.isWaiting,
+    activeRoom?.countdownSeconds,
+    state?.phase,
+    state?.currentTurnSeat,
+    state?.mySeatIndex,
+    state?.tablePlay,
+    state?.roundNumber,
+    state?.version,
+    hasLegalPlay,
+    submitting,
+    isDealing,
+    passTurn,
+    showToast,
+    lang,
+  ]);
+
+  // Desktop keyboard shortcuts ref (updated every render so keydown listener stays fresh)
+  const shortcutHandlerRef = useRef<(e: KeyboardEvent) => void>(() => {});
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => shortcutHandlerRef.current(e);
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
   }, []);
@@ -442,8 +531,7 @@ export function CapsaTable() {
 
   function handleHint() {
     if (!state || !isMyTurn) return;
-    const hint = getHintCombo(state.myHand, state.tablePlay?.combo ?? null, state.mustInclude3D);
-    if (!hint) {
+    if (legalPlays.length === 0) {
       showToast(
         lang === 'id'
           ? 'Tidak ada kombinasi yang bisa mengalahkan. Tekan Pass.'
@@ -451,7 +539,27 @@ export function CapsaTable() {
       );
       return;
     }
-    setSelected(hint.cards);
+    const turnKey = `${state.roundNumber}:${state.version}`;
+    if (lastHintTurnKeyRef.current !== turnKey) {
+      lastHintTurnKeyRef.current = turnKey;
+      hintCycleIdxRef.current = -1;
+      const smartHint = getHintCombo(
+        state.myHand,
+        state.tablePlay?.combo ?? null,
+        state.mustInclude3D,
+      );
+      if (smartHint) {
+        const idxInLegal = legalPlays.findIndex(
+          (lp) => lp.cards.join(',') === smartHint.cards.join(','),
+        );
+        hintCycleIdxRef.current = idxInLegal >= 0 ? idxInLegal : 0;
+        setSelected(smartHint.cards);
+        return;
+      }
+    }
+    const nextIdx = (hintCycleIdxRef.current + 1) % legalPlays.length;
+    hintCycleIdxRef.current = nextIdx;
+    setSelected(legalPlays[nextIdx]!.cards);
   }
 
   async function handlePrePlayShow(show: boolean) {
@@ -463,15 +571,129 @@ export function CapsaTable() {
     }
   }
 
-  async function handleCopyInvite() {
-    if (!activeRoom?.inviteCode) return;
-    try {
-      await navigator.clipboard.writeText(activeRoom.inviteCode);
-      showToast(`Kode ${activeRoom.inviteCode} disalin!`);
-    } catch {
-      showToast(`Kode room: ${activeRoom.inviteCode}`);
-    }
+  async function handleCopyInviteLink() {
+    if (!activeRoom) return;
+    const shareUrl = buildRoomInviteUrl(activeRoom.inviteCode, activeRoom.roomId);
+    const ok = await copyTextToClipboard(shareUrl);
+    showToast(
+      ok
+        ? lang === 'id'
+          ? `Link meja disalin! Tempel ke WhatsApp/Discord.${activeRoom.inviteCode ? ` (${activeRoom.inviteCode})` : ''}`
+          : `Table link copied! Paste into WhatsApp or Discord.${activeRoom.inviteCode ? ` (${activeRoom.inviteCode})` : ''}`
+        : shareUrl,
+    );
   }
+
+  // Keep desktop keyboard shortcut handler up-to-date every render
+  const orderedHandCards = [...customGroups.flat(), ...ungroupedSortedHand];
+  shortcutHandlerRef.current = (e: KeyboardEvent) => {
+    if (e.metaKey || e.ctrlKey || e.altKey) return;
+    const target = e.target as HTMLElement | null;
+    if (
+      target &&
+      (target.tagName === 'INPUT' ||
+        target.tagName === 'TEXTAREA' ||
+        target.tagName === 'SELECT' ||
+        target.isContentEditable)
+    ) {
+      if (e.key === 'Escape') {
+        target.blur();
+      }
+      return;
+    }
+
+    if (e.key === 'Escape') {
+      if (
+        showShortcutsModal ||
+        showTutorialModal ||
+        menuOpen ||
+        chatOpen ||
+        profileTarget ||
+        showMyProfile ||
+        showInviteModal ||
+        reportTarget
+      ) {
+        setShowShortcutsModal(false);
+        setShowTutorialModal(false);
+        setMenuOpen(false);
+        setChatOpen(false);
+        setProfileTarget(null);
+        setShowMyProfile(false);
+        setShowInviteModal(false);
+        setReportTarget(null);
+      } else if (selected.length > 0) {
+        setSelected([]);
+      }
+      return;
+    }
+
+    const modalBlocking =
+      showTutorialModal ||
+      Boolean(profileTarget) ||
+      showMyProfile ||
+      showInviteModal ||
+      Boolean(reportTarget) ||
+      showRoundModal;
+
+    if (e.key === '?' && !modalBlocking) {
+      e.preventDefault();
+      setShowShortcutsModal((o) => !o);
+      return;
+    }
+
+    if (modalBlocking || showShortcutsModal || isWaitingSpectator) return;
+
+    const lower = e.key.toLowerCase();
+    if (e.key === 'Enter' || e.key === ' ') {
+      if (isMyTurn && selected.length > 0 && selectedCombo && !submitting) {
+        e.preventDefault();
+        void handlePlay();
+      }
+      return;
+    }
+    if (lower === 'p') {
+      if (canPass && !submitting) {
+        e.preventDefault();
+        void handlePass();
+      }
+      return;
+    }
+    if (lower === 'h') {
+      if (isMyTurn) {
+        e.preventDefault();
+        handleHint();
+      }
+      return;
+    }
+    if (lower === 's') {
+      e.preventDefault();
+      setSortMode((m) => (m === 'rank' ? 'suit' : 'rank'));
+      return;
+    }
+    if (lower === 'g') {
+      if (state.phase === 'PLAYING' && canGroupSelected) {
+        e.preventDefault();
+        handleCreateManualGroup();
+      }
+      return;
+    }
+    if (lower === 'c' || e.key === 'Backspace') {
+      if (selected.length > 0) {
+        e.preventDefault();
+        setSelected([]);
+      }
+      return;
+    }
+    // Number keys 1-9, 0 select/deselect card positions 1..10 in hand
+    if (state.phase === 'PLAYING' && /^[0-9]$/.test(e.key)) {
+      const idx = e.key === '0' ? 9 : Number(e.key) - 1;
+      const cid = orderedHandCards[idx];
+      if (cid) {
+        e.preventDefault();
+        toggleCard(cid);
+      }
+    }
+  };
 
   async function handleChatSubmit(e: FormEvent) {
     e.preventDefault();
@@ -618,12 +840,12 @@ export function CapsaTable() {
         <div
           role="dialog"
           aria-label="Menu Pengaturan Meja"
-          className={`fixed z-40 glass-panel rounded-2xl p-3 space-y-2 w-56 ${
+          className={`fixed z-40 glass-panel rounded-2xl p-3 space-y-2 w-60 max-h-[84dvh] overflow-y-auto no-scrollbar ${
             compact ? 'top-12 left-2.5' : 'top-16 left-4'
           }`}
         >
           <div className="flex items-center justify-between text-xs font-bold text-[#dbe6ff] pb-1 border-b border-white/15">
-            <span>Pengaturan Meja</span>
+            <span>{lang === 'id' ? 'Pengaturan Meja' : 'Table Settings'}</span>
             <button
               type="button"
               onClick={() => setMenuOpen(false)}
@@ -635,10 +857,21 @@ export function CapsaTable() {
 
           <button
             type="button"
+            onClick={toggleAutoPass}
+            className="w-full min-h-[34px] px-3 rounded-xl bg-white/10 hover:bg-white/15 text-xs font-semibold flex items-center justify-between"
+          >
+            <span>Auto-Pass</span>
+            <span className={`font-bold ${autoPassEnabled ? 'text-[#63e6be]' : 'text-white/55'}`}>
+              {autoPassEnabled ? 'ON' : 'OFF'}
+            </span>
+          </button>
+
+          <button
+            type="button"
             onClick={toggleTableTheme}
             className="w-full min-h-[34px] px-3 rounded-xl bg-white/10 hover:bg-white/15 text-xs font-semibold flex items-center justify-between"
           >
-            <span>Tema Meja</span>
+            <span>{lang === 'id' ? 'Tema Meja' : 'Table Theme'}</span>
             <span className="text-[#74c0fc] font-bold">
               {isSlate ? 'Slate Modern' : 'Emerald'}
             </span>
@@ -649,9 +882,9 @@ export function CapsaTable() {
             onClick={toggleCardStyle}
             className="w-full min-h-[34px] px-3 rounded-xl bg-white/10 hover:bg-white/15 text-xs font-semibold flex items-center justify-between"
           >
-            <span>Gaya Kartu</span>
+            <span>{lang === 'id' ? 'Gaya Kartu' : 'Card Style'}</span>
             <span className="text-[#63e6be] font-bold">
-              {cardStyle === 'modern' ? 'Dark 4-Warna' : 'Putih Klasik'}
+              {cardStyle === 'modern' ? 'Dark 4-Color' : 'Classic White'}
             </span>
           </button>
 
@@ -661,7 +894,7 @@ export function CapsaTable() {
               onClick={toggleFourColorDeck}
               className="w-full min-h-[34px] px-3 rounded-xl bg-white/10 hover:bg-white/15 text-xs font-semibold flex items-center justify-between"
             >
-              <span>4-Color Klasik</span>
+              <span>4-Color Deck</span>
               <span className="font-bold">{fourColorDeck ? 'ON' : 'OFF'}</span>
             </button>
           )}
@@ -671,9 +904,37 @@ export function CapsaTable() {
             onClick={toggleSound}
             className="w-full min-h-[34px] px-3 rounded-xl bg-white/10 hover:bg-white/15 text-xs font-semibold flex items-center justify-between"
           >
-            <span>Suara (SFX)</span>
+            <span>{lang === 'id' ? 'Suara (SFX)' : 'Sound (SFX)'}</span>
             <span className="font-bold text-[#ffe399]">{soundEnabled ? 'ON' : 'OFF'}</span>
           </button>
+
+          <button
+            type="button"
+            onClick={() => {
+              setMenuOpen(false);
+              setShowTutorialModal(true);
+            }}
+            className="w-full min-h-[34px] px-3 rounded-xl bg-white/10 hover:bg-white/15 text-xs font-semibold flex items-center justify-between"
+          >
+            <span>{lang === 'id' ? 'Tutorial & Aturan' : 'Tutorial & Rules'}</span>
+            <span className="text-[#98f0e0] font-bold">Guide</span>
+          </button>
+
+          {!compact && (
+            <button
+              type="button"
+              onClick={() => {
+                setMenuOpen(false);
+                setShowShortcutsModal(true);
+              }}
+              className="w-full min-h-[34px] px-3 rounded-xl bg-white/10 hover:bg-white/15 text-xs font-semibold flex items-center justify-between"
+            >
+              <span>{lang === 'id' ? 'Pintasan Keyboard' : 'Keyboard Shortcuts'}</span>
+              <span className="px-1.5 py-0.2 rounded bg-white/15 font-mono text-[10px] font-bold">
+                ?
+              </span>
+            </button>
+          )}
 
           {compact && (
             <button
@@ -685,20 +946,45 @@ export function CapsaTable() {
               }
               className="w-full min-h-[34px] px-3 rounded-xl bg-white/10 hover:bg-white/15 text-xs font-semibold flex items-center justify-between"
             >
-              <span>Layar Penuh</span>
-              <span className="font-bold">{viewport.isFullscreen ? 'Keluar' : 'Aktifkan'}</span>
+              <span>{lang === 'id' ? 'Layar Penuh' : 'Fullscreen'}</span>
+              <span className="font-bold">
+                {viewport.isFullscreen
+                  ? lang === 'id'
+                    ? 'Keluar'
+                    : 'Exit'
+                  : lang === 'id'
+                    ? 'Aktifkan'
+                    : 'Enter'}
+              </span>
             </button>
           )}
 
-          {activeRoom.inviteCode && (
+          {activeRoom.mode !== 'bot' && (
             <button
               type="button"
-              onClick={() => void handleCopyInvite()}
-              className="w-full min-h-[34px] px-3 rounded-xl bg-[#63e6be]/20 border border-[#63e6be]/50 text-xs font-mono font-bold text-[#a9f5dc]"
+              onClick={() => void handleCopyInviteLink()}
+              className="w-full min-h-[34px] px-3 rounded-xl bg-[#63e6be]/20 border border-[#63e6be]/50 text-xs font-bold text-[#a9f5dc]"
             >
-              Salin Kode: {activeRoom.inviteCode}
+              {lang === 'id' ? 'Salin Link Meja' : 'Copy Invite Link'}
+              {activeRoom.inviteCode ? ` (${activeRoom.inviteCode})` : ''}
             </button>
           )}
+        </div>
+      )}
+
+      {/* RECONNECTING BANNER (Shown cleanly when network drops mid-game) */}
+      {(reconnecting || !socketConnected) && (
+        <div
+          role="status"
+          aria-live="assertive"
+          className="fixed top-2.5 left-1/2 -translate-x-1/2 z-50 glass-panel rounded-full px-3.5 py-1.5 border border-[#ffe399]/60 flex items-center gap-2 text-[11px] font-bold text-[#ffe6a3] shadow-lg"
+        >
+          <span className="w-2 h-2 rounded-full bg-[#ffe399] animate-ping shrink-0" />
+          <span>
+            {lang === 'id'
+              ? 'Koneksi terputus — Menyambung ulang ke meja...'
+              : 'Connection lost — Reconnecting to your seat...'}
+          </span>
         </div>
       )}
 
@@ -731,12 +1017,31 @@ export function CapsaTable() {
         {activeRoom.inviteCode && (
           <button
             type="button"
-            onClick={() => void handleCopyInvite()}
-            className={`sculpt-btn rounded-full font-mono font-bold text-[#74c0fc] ${
+            onClick={() => void handleCopyInviteLink()}
+            title={
+              lang === 'id'
+                ? 'Salin link undangan meja (?join=...)'
+                : 'Copy shareable invite link (?join=...)'
+            }
+            className={`sculpt-btn rounded-full font-mono font-bold text-[#74c0fc] flex items-center gap-1 ${
               compact ? 'px-2.5 py-1 text-[10px]' : 'px-3.5 py-1.5 text-xs'
             }`}
           >
-            {activeRoom.inviteCode}
+            <svg
+              width={compact ? 11 : 13}
+              height={compact ? 11 : 13}
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              strokeWidth="2.3"
+              strokeLinecap="round"
+              strokeLinejoin="round"
+              aria-hidden="true"
+            >
+              <path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71" />
+              <path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71" />
+            </svg>
+            <span>{activeRoom.inviteCode}</span>
           </button>
         )}
         <div
@@ -885,6 +1190,17 @@ export function CapsaTable() {
                     >
                       + {lang === 'id' ? 'Undang Pemain' : 'Invite Players'}
                     </button>
+                    {activeRoom.mode !== 'bot' && (
+                      <button
+                        type="button"
+                        onClick={() => void handleCopyInviteLink()}
+                        className={`sculpt-btn rounded-full font-bold text-[#74c0fc] ${
+                          compact ? 'min-h-[30px] px-3 text-[10px]' : 'min-h-[40px] px-4 text-xs'
+                        }`}
+                      >
+                        {lang === 'id' ? 'Salin Link' : 'Copy Link'}
+                      </button>
+                    )}
                     {state.seats.length < 4 && (
                       <button
                         type="button"
@@ -1522,26 +1838,60 @@ export function CapsaTable() {
 
         {/* Bottom-Right: Sculpted Action Cluster (Reference UI: mini pills top + Pink Pass & Cyan Play bottom!) */}
         <div className={`flex flex-col items-end shrink-0 ${compact ? 'gap-1' : 'gap-1.5'}`}>
-          {/* Top Mini Utility Pills: Sort + Hint */}
+          {/* Subtle Auto-Pass / No Legal Play Banner */}
+          {autoPassing ? (
+            <span className="px-2.5 py-0.5 rounded-full bg-[#ffe399]/20 border border-[#ffe399]/60 text-[#ffe6a3] text-[10px] font-bold animate-pulse">
+              {lang === 'id' ? 'Auto-Pass aktif...' : 'Auto-passing...'}
+            </span>
+          ) : isMyTurn && canPass && !hasLegalPlay ? (
+            <span className="px-2.5 py-0.5 rounded-full bg-[#d4447c]/25 border border-[#ff87a6]/60 text-[#ffc9de] text-[10px] font-bold">
+              {lang === 'id' ? 'Tidak ada kartu lawan — tekan Pass' : 'No legal play — Press Pass'}
+            </span>
+          ) : null}
+
+          {/* Top Mini Utility Pills: Auto-Pass + Sort + Hint */}
           <div className="flex items-center gap-1">
             <button
               type="button"
+              onClick={toggleAutoPass}
+              title={
+                lang === 'id'
+                  ? 'Otomatis Pass jika tidak ada kombinasi legal'
+                  : 'Automatically Pass when no legal combo exists'
+              }
+              className={`sculpt-btn rounded-xl font-bold flex items-center gap-1 ${
+                compact ? 'min-h-[26px] px-2 text-[9px]' : 'min-h-[34px] px-2.5 text-[11px]'
+              } ${autoPassEnabled ? 'ring-1 ring-[#63e6be]/80 text-[#98f0e0]' : 'text-white/70'}`}
+            >
+              <span
+                className={`w-1.5 h-1.5 rounded-full ${
+                  autoPassEnabled ? 'bg-[#63e6be] shadow-[0_0_6px_#63e6be]' : 'bg-white/35'
+                }`}
+              />
+              <span>Auto-Pass</span>
+            </button>
+            <button
+              type="button"
               onClick={() => setSortMode((m) => (m === 'rank' ? 'suit' : 'rank'))}
+              title={lang === 'id' ? 'Ubah urutan kartu (Shortcut: S)' : 'Toggle sort order (Key: S)'}
               className={`sculpt-btn rounded-xl font-bold text-[#e5eeff] ${
                 compact ? 'min-h-[26px] px-2 text-[10px]' : 'min-h-[34px] px-3 text-xs'
               }`}
             >
-              {sortMode === 'rank' ? (lang === 'id' ? 'Urut: Angka' : 'Rank') : lang === 'id' ? 'Urut: Jenis' : 'Suit'}
+              {sortMode === 'rank' ? (lang === 'id' ? 'Angka' : 'Rank') : lang === 'id' ? 'Jenis' : 'Suit'}
+              {!compact && <kbd className="ml-1.5 text-[9px] opacity-55 font-mono">S</kbd>}
             </button>
             <button
               type="button"
               disabled={!isMyTurn}
               onClick={handleHint}
+              title={lang === 'id' ? 'Petunjuk kombinasi (Shortcut: H)' : 'Cycle legal combo hints (Key: H)'}
               className={`sculpt-btn rounded-xl font-bold text-[#a9f5dc] disabled:opacity-40 ${
                 compact ? 'min-h-[26px] px-2.5 text-[10px]' : 'min-h-[34px] px-3.5 text-xs'
               }`}
             >
               {t.hint}
+              {!compact && <kbd className="ml-1.5 text-[9px] opacity-65 font-mono">H</kbd>}
             </button>
           </div>
 
@@ -1552,23 +1902,29 @@ export function CapsaTable() {
               data-sfx="none"
               disabled={!canPass || submitting}
               onClick={() => void handlePass()}
+              title={lang === 'id' ? 'Lewati giliran (Shortcut: P)' : 'Pass turn (Key: P)'}
               className={`sculpt-btn-pink rounded-2xl font-black text-white disabled:opacity-35 ${
                 compact ? 'min-h-[34px] px-3.5 text-xs' : 'min-h-[44px] px-5 text-sm'
-              }`}
+              } ${isMyTurn && canPass && !hasLegalPlay ? 'ring-2 ring-[#ffe399]/80' : ''}`}
             >
               {t.pass}
+              {!compact && <kbd className="ml-1.5 text-[10px] opacity-70 font-mono">P</kbd>}
             </button>
             <button
               type="button"
               data-sfx="none"
               disabled={!isMyTurn || selected.length === 0 || !selectedCombo || submitting}
               onClick={() => void handlePlay()}
+              title={lang === 'id' ? 'Banting kartu terpilih (Shortcut: Enter / Space)' : 'Play selected cards (Key: Enter / Space)'}
               className={`sculpt-btn-cyan rounded-2xl font-black disabled:opacity-35 ${
                 compact ? 'min-h-[34px] px-3.5 text-xs' : 'min-h-[44px] px-5 text-sm'
               }`}
             >
               {t.play}
               {selectedCombo && !compact ? ` (${formatComboLabel(selectedCombo.type)})` : ''}
+              {!compact && !selectedCombo && (
+                <kbd className="ml-1.5 text-[10px] opacity-70 font-mono">↵</kbd>
+              )}
             </button>
           </div>
         </div>
@@ -1732,6 +2088,62 @@ export function CapsaTable() {
           compact={compact}
           onClose={() => setShowInviteModal(false)}
         />
+      )}
+
+      {showTutorialModal && (
+        <CapsaTutorialModal
+          compact={compact}
+          initialTab="tutorial"
+          onClose={() => setShowTutorialModal(false)}
+        />
+      )}
+
+      {showShortcutsModal && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="shortcuts-modal-title"
+          onClick={(e) => {
+            if (e.target === e.currentTarget) setShowShortcutsModal(false);
+          }}
+          className="fixed inset-0 z-[75] bg-black/65 backdrop-blur-sm flex items-center justify-center p-3 text-[#f1f5ff]"
+        >
+          <div className="glass-panel rounded-3xl max-w-md w-full p-5 space-y-3">
+            <div className="flex items-center justify-between">
+              <h2 id="shortcuts-modal-title" className="text-base font-black text-white">
+                {lang === 'id' ? 'Pintasan Keyboard Desktop' : 'Desktop Keyboard Shortcuts'}
+              </h2>
+              <button
+                type="button"
+                onClick={() => setShowShortcutsModal(false)}
+                className="sculpt-btn min-h-[28px] px-3 rounded-full text-xs font-bold text-white"
+              >
+                {lang === 'id' ? 'Tutup' : 'Close'}
+              </button>
+            </div>
+            <div className="divide-y divide-white/10 text-xs">
+              {(
+                [
+                  ['Enter / Space', lang === 'id' ? 'Banting kartu terpilih' : 'Play selected cards'],
+                  ['P', lang === 'id' ? 'Pass giliran' : 'Pass turn'],
+                  ['H', lang === 'id' ? 'Petunjuk (tekan ulang untuk variasi)' : 'Hint (press again to cycle combos)'],
+                  ['S', lang === 'id' ? 'Ganti urutan Angka / Jenis' : 'Toggle Sort (Rank / Suit)'],
+                  ['G', lang === 'id' ? 'Buat Grup kartu terpilih' : 'Group selected cards'],
+                  ['1 – 9, 0', lang === 'id' ? 'Pilih / batal kartu posisi 1–10' : 'Toggle cards 1–10 in hand'],
+                  ['C / Esc', lang === 'id' ? 'Bersihkan pilihan / tutup popup' : 'Clear selection / close dialog'],
+                  ['?', lang === 'id' ? 'Buka daftar pintasan ini' : 'Toggle this shortcuts help'],
+                ] as const
+              ).map(([keyLabel, desc]) => (
+                <div key={keyLabel} className="py-2 flex items-center justify-between gap-3">
+                  <span className="text-[#dce6fa]">{desc}</span>
+                  <kbd className="px-2 py-0.5 rounded-lg bg-[#242e42] border border-white/20 font-mono text-[11px] font-bold text-[#98f0e0] shrink-0">
+                    {keyLabel}
+                  </kbd>
+                </div>
+              ))}
+            </div>
+          </div>
+        </div>
       )}
 
       {/* ROUND RESULT MODAL (opens after flying chips animation finishes) */}
@@ -1946,12 +2358,19 @@ function SeatOrb({
             {seat.cardCount}
           </span>
 
-          {/* Persistent PASS pill tucked across bottom edge of orb */}
-          {isPassed && (
+          {/* Persistent PASS pill or Offline/Autopilot indicator tucked across bottom edge of orb */}
+          {isPassed ? (
             <span className="absolute -bottom-1.5 px-2 py-0.5 rounded-full bg-gradient-to-r from-[#f3709c] to-[#d4447c] border border-[#ffd2df]/70 text-white text-[8px] font-black tracking-wider shadow whitespace-nowrap">
               PASS
             </span>
-          )}
+          ) : !seat.isConnected ? (
+            <span
+              title={seat.isBot ? 'Autopilot while reconnecting' : 'Disconnected — waiting to reconnect'}
+              className="absolute -bottom-1.5 px-1.5 py-0.5 rounded-full bg-[#f59f00] text-[#1d1404] text-[7px] font-black tracking-wider shadow whitespace-nowrap"
+            >
+              {seat.isBot ? 'AUTO' : 'OFFLINE'}
+            </span>
+          ) : null}
         </button>
 
         {/* Name & Chips Capsule beneath orb (also opens player profile) */}

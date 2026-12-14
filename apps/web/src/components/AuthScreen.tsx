@@ -8,7 +8,15 @@ import { InstallPwaButton } from './InstallPwaButton';
 type AuthMode = 'login' | 'register' | 'guest';
 
 export function AuthScreen() {
-  const { setSession, lang, setLang, tableTheme, toggleTableTheme } = useAppStore();
+  const {
+    setSession,
+    lang,
+    setLang,
+    tableTheme,
+    toggleTableTheme,
+    pendingJoinCode,
+    clearPendingJoinCode,
+  } = useAppStore();
   const viewport = useViewportMode();
   const compact = viewport.isCompactLandscape;
   const isSlate = tableTheme === 'slate';
@@ -244,6 +252,26 @@ export function AuthScreen() {
         >
           {/* Upper Form Area */}
           <div className={compact ? 'px-4 pt-2.5 pb-2 space-y-2' : 'px-6 pt-5 pb-4 space-y-3.5'}>
+            {pendingJoinCode && (
+              <div className="rounded-xl bg-[#63e6be]/16 border border-[#63e6be]/50 px-3 py-1.5 flex items-center justify-between gap-2 text-[11px] text-[#dffef3]">
+                <span className="leading-snug">
+                  {lang === 'id' ? 'Undangan meja ' : 'Invited to table '}
+                  <strong className="font-mono text-white tracking-wider">{pendingJoinCode}</strong>
+                  {lang === 'id'
+                    ? ' — masuk atau main Tamu untuk otomatis gabung.'
+                    : ' — sign in or play as Guest to join automatically.'}
+                </span>
+                <button
+                  type="button"
+                  onClick={clearPendingJoinCode}
+                  aria-label="Cancel invite link"
+                  className="text-white/70 hover:text-white font-black text-xs px-1 shrink-0"
+                >
+                  ✕
+                </button>
+              </div>
+            )}
+
             {/* Subtle Mode Switcher Pills */}
             <div className="flex items-center justify-center gap-1 rounded-full bg-[#263147]/55 border border-white/10 p-0.5">
               {(

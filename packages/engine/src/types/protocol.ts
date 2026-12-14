@@ -179,6 +179,8 @@ export interface ChatMessage {
   timestamp: number;
 }
 
+export type LeaderboardPeriod = 'daily' | 'weekly' | 'all';
+
 export interface LeaderboardEntry {
   rank: number;
   userId: string;
@@ -189,6 +191,7 @@ export interface LeaderboardEntry {
   played: number;
   winRate: number;
   chips: number;
+  netChips?: number;
 }
 
 // Client -> Server socket events

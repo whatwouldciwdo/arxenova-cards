@@ -75,3 +75,14 @@ CREATE TABLE IF NOT EXISTS friendships (
 );
 CREATE INDEX IF NOT EXISTS idx_friendships_addressee ON friendships (addressee_id, status);
 CREATE INDEX IF NOT EXISTS idx_friendships_requester ON friendships (requester_id, status);
+
+CREATE TABLE IF NOT EXISTS match_records (
+  id TEXT PRIMARY KEY,
+  user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  game_type TEXT NOT NULL DEFAULT 'capsa',
+  is_multiplayer BOOLEAN NOT NULL DEFAULT true,
+  won BOOLEAN NOT NULL DEFAULT false,
+  chip_delta BIGINT NOT NULL DEFAULT 0,
+  played_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+CREATE INDEX IF NOT EXISTS idx_match_records_lb ON match_records (is_multiplayer, game_type, played_at DESC);

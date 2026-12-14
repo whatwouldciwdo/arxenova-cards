@@ -18,6 +18,7 @@ import type {
 } from '@arxenova/engine';
 import { api } from '../lib/api';
 import { Lang } from '../lib/i18n';
+import { clearPendingJoinStorage, readInitialPendingJoin } from '../lib/roomLink';
 import { sound } from '../lib/sound';
 
 type TypedClientSocket = Socket<ServerToClientEvents, ClientToServerEvents>;
@@ -47,7 +48,9 @@ interface AppState {
   authLoading: boolean;
   socket: TypedClientSocket | null;
   socketConnected: boolean;
+  reconnecting: boolean;
   activeRoom: ActiveRoom | null;
+  pendingJoinCode: string | null;
   friends: FriendEntry[];
   incomingInvite: RoomInvitePayload | null;
   lastXpGain: XpGainNotice | null;
@@ -58,14 +61,17 @@ interface AppState {
   lang: Lang;
   soundEnabled: boolean;
   fourColorDeck: boolean;
+  autoPassEnabled: boolean;
   tableTheme: 'slate' | 'emerald';
   cardStyle: 'modern' | 'classic';
 
   setLang: (lang: Lang) => void;
   toggleSound: () => void;
   toggleFourColorDeck: () => void;
+  toggleAutoPass: () => void;
   toggleTableTheme: () => void;
   toggleCardStyle: () => void;
+  clearPendingJoinCode: () => void;
   showToast: (msg: string) => void;
   clearToast: () => void;
   dismissShownCards: () => void;
@@ -104,6 +110,7 @@ interface AppState {
 }
 
 const TOKEN_KEY = 'arxenova_token';
+const AUTOPASS_KEY = 'arxenova_autopass';
 
 export const useAppStore = create<AppState>((set, get) => ({
   token: localStorage.getItem(TOKEN_KEY),
@@ -111,7 +118,9 @@ export const useAppStore = create<AppState>((set, get) => ({
   authLoading: true,
   socket: null,
   socketConnected: false,
+  reconnecting: false,
   activeRoom: null,
+  pendingJoinCode: readInitialPendingJoin(),
   friends: [],
   incomingInvite: null,
   lastXpGain: null,
@@ -122,6 +131,7 @@ export const useAppStore = create<AppState>((set, get) => ({
   lang: 'en',
   soundEnabled: true,
   fourColorDeck: true,
+  autoPassEnabled: localStorage.getItem(AUTOPASS_KEY) === 'true',
   tableTheme: 'slate',
   cardStyle: 'modern',
 
@@ -137,6 +147,21 @@ export const useAppStore = create<AppState>((set, get) => ({
   },
 
   toggleFourColorDeck: () => set({ fourColorDeck: !get().fourColorDeck }),
+
+  toggleAutoPass: () => {
+    const next = !get().autoPassEnabled;
+    try {
+      localStorage.setItem(AUTOPASS_KEY, String(next));
+    } catch {
+      // ignore storage error
+    }
+    set({ autoPassEnabled: next });
+  },
+
+  clearPendingJoinCode: () => {
+    clearPendingJoinStorage();
+    set({ pendingJoinCode: null });
+  },
 
   toggleTableTheme: () =>
     set((s) => ({ tableTheme: s.tableTheme === 'slate' ? 'emerald' : 'slate' })),
@@ -239,10 +264,19 @@ export const useAppStore = create<AppState>((set, get) => ({
     const socket: TypedClientSocket = io(socketUrl, {
       auth: { token },
       transports: ['websocket', 'polling'],
+      reconnection: true,
+      reconnectionAttempts: Infinity,
+      reconnectionDelay: 1000,
+      reconnectionDelayMax: 5000,
     });
 
-    socket.on('connect', () => set({ socketConnected: true }));
-    socket.on('disconnect', () => set({ socketConnected: false }));
+    socket.on('connect', () => set({ socketConnected: true, reconnecting: false }));
+    socket.on('disconnect', () =>
+      set((s) => ({
+        socketConnected: false,
+        reconnecting: Boolean(s.activeRoom),
+      })),
+    );
 
     socket.on('room:state', (payload) => {
       const prevRoom = get().activeRoom;
@@ -301,6 +335,26 @@ export const useAppStore = create<AppState>((set, get) => ({
         const data = ev.data as { seconds?: number };
         if (typeof data.seconds === 'number') {
           sound.playCountdown(data.seconds);
+        }
+      } else if (ev.name === 'player_reconnected') {
+        const data = ev.data as { playerId?: string; displayName?: string; wasAutopilot?: boolean };
+        const me = get().user;
+        if (data.playerId && me && data.playerId === me.id) {
+          get().showToast(
+            get().lang === 'id'
+              ? data.wasAutopilot
+                ? 'Terhubung kembali! Kamu mengambil alih kursi dari autopilot.'
+                : 'Terhubung kembali! Melanjutkan permainan yang sama.'
+              : data.wasAutopilot
+                ? 'Reconnected! You took back control from autopilot.'
+                : 'Reconnected! Resumed your active match.',
+          );
+        } else if (data.displayName) {
+          get().showToast(
+            get().lang === 'id'
+              ? `${data.displayName} kembali terhubung ke meja.`
+              : `${data.displayName} reconnected to the table.`,
+          );
         }
       } else if (ev.name === 'cards_shown') {
         const data = ev.data as CardsShownEventData;
@@ -471,7 +525,7 @@ export const useAppStore = create<AppState>((set, get) => ({
     }
     set({
       activeRoom: null,
-      friends: [],
+      reconnecting: false,
       incomingInvite: null,
       lastXpGain: null,
       chatMessages: [],
@@ -479,6 +533,7 @@ export const useAppStore = create<AppState>((set, get) => ({
       shownCategoriesThisRound: [],
     });
     void get().refreshUser();
+    void get().refreshFriends();
   },
 
   playCards: async (cards) => {

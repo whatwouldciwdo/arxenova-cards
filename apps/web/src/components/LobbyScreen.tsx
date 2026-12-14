@@ -5,6 +5,7 @@ import {
   getLevelProgress,
   getMinChipsForStake,
   LeaderboardEntry,
+  LeaderboardPeriod,
   PublicPlayerProfile,
   RoomSummary,
 } from '@arxenova/engine';
@@ -13,6 +14,7 @@ import { copy } from '../lib/i18n';
 import { useViewportMode } from '../lib/useViewportMode';
 import { useAppStore } from '../store/useAppStore';
 import { AdminModal } from './AdminModal';
+import { CapsaTutorialModal, TUTORIAL_SEEN_KEY } from './CapsaTutorialModal';
 import { FriendsModal } from './FriendsModal';
 import { InstallPwaButton } from './InstallPwaButton';
 import { PlayerProfileModal, PlayerProfileTarget } from './PlayerProfileModal';
@@ -77,9 +79,17 @@ export function LobbyScreen() {
   const [inviteInput, setInviteInput] = useState('');
   const [publicRooms, setPublicRooms] = useState<RoomSummary[]>([]);
   const [leaderboard, setLeaderboard] = useState<LeaderboardEntry[]>([]);
+  const [leaderboardPeriod, setLeaderboardPeriod] = useState<LeaderboardPeriod>('all');
   const [loadingList, setLoadingList] = useState(false);
   const [actionBusy, setActionBusy] = useState(false);
   const [showRulesModal, setShowRulesModal] = useState(false);
+  const [tutorialSeen, setTutorialSeen] = useState<boolean>(() => {
+    try {
+      return localStorage.getItem(TUTORIAL_SEEN_KEY) === 'true';
+    } catch {
+      return true;
+    }
+  });
   const [showProfileModal, setShowProfileModal] = useState(false);
   const [showAdminModal, setShowAdminModal] = useState(false);
   const [friendsModalTab, setFriendsModalTab] = useState<'search' | 'friends' | null>(null);
@@ -106,10 +116,10 @@ export function LobbyScreen() {
     }
   }, []);
 
-  const fetchLeaderboard = useCallback(async () => {
+  const fetchLeaderboard = useCallback(async (period: LeaderboardPeriod) => {
     setLoadingList(true);
     try {
-      const { leaderboard: rows } = await api.getLeaderboard();
+      const { leaderboard: rows } = await api.getLeaderboard(period);
       setLeaderboard(rows);
     } catch {
       // handled silently
@@ -136,8 +146,8 @@ export function LobbyScreen() {
 
   useEffect(() => {
     if (view === 'public' || view === 'rooms') void fetchPublicRooms();
-    if (view === 'leaderboard') void fetchLeaderboard();
-  }, [view, fetchPublicRooms, fetchLeaderboard]);
+    if (view === 'leaderboard') void fetchLeaderboard(leaderboardPeriod);
+  }, [view, leaderboardPeriod, fetchPublicRooms, fetchLeaderboard]);
 
   useEffect(() => {
     if (view !== 'rooms' || sidebarTab !== 'players') return;
@@ -650,8 +660,11 @@ export function LobbyScreen() {
               </button>
               <button
                 type="button"
-                onClick={() => setShowRulesModal(true)}
-                className={`sculpt-btn rounded-full font-bold text-[#eef3ff] flex items-center gap-1.5 ${
+                onClick={() => {
+                  setTutorialSeen(true);
+                  setShowRulesModal(true);
+                }}
+                className={`relative sculpt-btn rounded-full font-bold text-[#eef3ff] flex items-center gap-1.5 ${
                   compact ? 'min-h-[32px] px-3 text-[11px]' : 'min-h-[42px] px-4 text-xs'
                 }`}
               >
@@ -663,6 +676,12 @@ export function LobbyScreen() {
                   className={`object-contain drop-shadow ${compact ? 'w-5 h-5' : 'w-7 h-7'}`}
                 />
                 <span>{t.howToPlay}</span>
+                {!tutorialSeen &&
+                  user.stats.capsa.botPlayed + user.stats.capsa.multiplayerPlayed === 0 && (
+                    <span className="px-1.5 py-0.2 rounded-full bg-[#63e6be] text-[#0f2033] text-[8px] font-black uppercase">
+                      Guide
+                    </span>
+                  )}
               </button>
             </div>
           </div>
@@ -1538,7 +1557,7 @@ export function LobbyScreen() {
               compact ? 'p-3.5 space-y-2' : 'p-5 space-y-3.5'
             }`}
           >
-            <div className="flex items-center justify-between gap-2 pr-12">
+            <div className="flex items-center justify-between gap-2 pr-12 flex-wrap">
               <div className="flex items-center gap-2">
                 <img
                   src="/icons/rangking.png"
@@ -1552,29 +1571,73 @@ export function LobbyScreen() {
                     {lang === 'id' ? 'Peringkat Multiplayer' : 'Multiplayer Hall of Fame'}
                   </h2>
                   <p className="text-[10px] text-white/65">
-                    {lang === 'id'
-                      ? 'Hanya menghitung kemenangan multiplayer manusia.'
-                      : 'Counts human multiplayer matches only.'}
+                    {leaderboardPeriod === 'daily'
+                      ? lang === 'id'
+                        ? 'Pertandingan multiplayer 24 jam terakhir.'
+                        : 'Human multiplayer matches in the last 24 hours.'
+                      : leaderboardPeriod === 'weekly'
+                        ? lang === 'id'
+                          ? 'Pertandingan multiplayer 7 hari terakhir.'
+                          : 'Human multiplayer matches in the last 7 days.'
+                        : lang === 'id'
+                          ? 'Hanya menghitung kemenangan multiplayer manusia sepanjang masa.'
+                          : 'Counts all-time human multiplayer matches only.'}
                   </p>
                 </div>
               </div>
-              <button
-                type="button"
-                onClick={() => void fetchLeaderboard()}
-                className="sculpt-btn min-h-[32px] px-3 rounded-full text-xs font-bold text-white"
-              >
-                Refresh
-              </button>
+              <div className="flex items-center gap-1.5">
+                <div className="inline-flex items-center rounded-full bg-[#242e42]/80 border border-white/15 p-0.5">
+                  {(
+                    [
+                      ['daily', lang === 'id' ? 'Harian' : 'Daily'],
+                      ['weekly', lang === 'id' ? 'Mingguan' : 'Weekly'],
+                      ['all', lang === 'id' ? 'Semua' : 'All-Time'],
+                    ] as const
+                  ).map(([periodKey, label]) => (
+                    <button
+                      key={periodKey}
+                      type="button"
+                      onClick={() => setLeaderboardPeriod(periodKey)}
+                      className={`rounded-full font-bold transition-all ${
+                        compact ? 'min-h-[26px] px-2.5 text-[10px]' : 'min-h-[30px] px-3 text-xs'
+                      } ${
+                        leaderboardPeriod === periodKey
+                          ? 'bg-white/18 text-white shadow-sm'
+                          : 'text-white/65 hover:text-white'
+                      }`}
+                    >
+                      {label}
+                    </button>
+                  ))}
+                </div>
+                <button
+                  type="button"
+                  onClick={() => void fetchLeaderboard(leaderboardPeriod)}
+                  className="sculpt-btn min-h-[30px] px-3 rounded-full text-xs font-bold text-white"
+                >
+                  ↻
+                </button>
+              </div>
             </div>
 
             <div className="flex-1 overflow-y-auto no-scrollbar">
               {loadingList ? (
-                <p className="text-xs text-white/70 py-6 text-center">Memuat peringkat...</p>
+                <p className="text-xs text-white/70 py-6 text-center">
+                  {lang === 'id' ? 'Memuat peringkat...' : 'Loading leaderboard...'}
+                </p>
               ) : leaderboard.length === 0 ? (
                 <div className="rounded-2xl border border-dashed border-white/20 bg-black/15 py-6 px-4 text-center text-xs text-white/70">
-                  {lang === 'id'
-                    ? 'Belum ada pertandingan multiplayer selesai. Ajak teman di Room Privat atau Meja Publik!'
-                    : 'No multiplayer matches finished yet. Invite friends in a Private Room!'}
+                  {leaderboardPeriod === 'daily'
+                    ? lang === 'id'
+                      ? 'Belum ada pertandingan multiplayer dalam 24 jam terakhir.'
+                      : 'No multiplayer matches finished in the last 24 hours.'
+                    : leaderboardPeriod === 'weekly'
+                      ? lang === 'id'
+                        ? 'Belum ada pertandingan multiplayer dalam 7 hari terakhir.'
+                        : 'No multiplayer matches finished in the last 7 days.'
+                      : lang === 'id'
+                        ? 'Belum ada pertandingan multiplayer selesai. Ajak teman di Room Privat atau Meja Publik!'
+                        : 'No multiplayer matches finished yet. Invite friends in a Private Room!'}
                 </div>
               ) : (
                 <table className="w-full text-left text-xs">
@@ -1584,6 +1647,11 @@ export function LobbyScreen() {
                       <th className="py-1.5 pr-2">{lang === 'id' ? 'Pemain' : 'Player'}</th>
                       <th className="py-1.5 pr-2">{lang === 'id' ? 'Menang' : 'Wins'}</th>
                       <th className="py-1.5 pr-2">WR</th>
+                      {leaderboardPeriod !== 'all' && (
+                        <th className="py-1.5 pr-2 text-right">
+                          {lang === 'id' ? 'Net Chip' : 'Net Chips'}
+                        </th>
+                      )}
                       <th className="py-1.5 text-right">Chips</th>
                     </tr>
                   </thead>
@@ -1617,6 +1685,17 @@ export function LobbyScreen() {
                           {row.wins}/{row.played}
                         </td>
                         <td className="py-2 pr-2 tabular-nums">{row.winRate}%</td>
+                        {leaderboardPeriod !== 'all' && (
+                          <td
+                            className={`py-2 pr-2 text-right font-bold tabular-nums ${
+                              (row.netChips ?? 0) >= 0 ? 'text-[#63e6be]' : 'text-[#ff87a6]'
+                            }`}
+                          >
+                            {(row.netChips ?? 0) >= 0
+                              ? `+${(row.netChips ?? 0).toLocaleString()}`
+                              : (row.netChips ?? 0).toLocaleString()}
+                          </td>
+                        )}
                         <td className="py-2 text-right font-extrabold tabular-nums text-[#ffe6a3]">
                           {row.chips.toLocaleString()}
                         </td>
@@ -1660,84 +1739,18 @@ export function LobbyScreen() {
         />
       )}
 
-      {friendsModalTab && (
-        <FriendsModal
-          compact={compact}
-          initialTab={friendsModalTab}
-          onClose={() => setFriendsModalTab(null)}
-        />
-      )}
-
-      {viewedPlayer && (
-        <PlayerProfileModal
-          target={viewedPlayer}
-          compact={compact}
-          onClose={() => setViewedPlayer(null)}
-        />
-      )}
-
       {showAdminModal && user.role === 'admin' && (
         <AdminModal compact={compact} onClose={() => setShowAdminModal(false)} />
       )}
 
-      {/* Sculpted Glass Rules Modal */}
+      {/* Interactive Capsa Banting Tutorial & Quick Rules Modal */}
       {showRulesModal && (
-        <div
-          role="dialog"
-          aria-modal="true"
-          aria-labelledby="rules-title"
-          className="fixed inset-0 z-50 bg-black/60 backdrop-blur-sm flex items-center justify-center p-3"
-        >
-          <div className="glass-panel rounded-3xl max-w-lg w-full p-5 space-y-3 max-h-[88dvh] overflow-y-auto">
-            <div className="flex items-center justify-between">
-              <div className="flex items-center gap-2">
-                <img
-                  src="/icons/rules.png"
-                  alt=""
-                  width={512}
-                  height={512}
-                  className="w-7 h-7 object-contain"
-                />
-                <h2 id="rules-title" className="text-base font-black text-white">
-                  {lang === 'id' ? 'Aturan Capsa Banting (New Big2)' : 'Capsa Banting Rules (New Big2)'}
-                </h2>
-              </div>
-              <button
-                type="button"
-                onClick={() => setShowRulesModal(false)}
-                className="sculpt-btn min-h-[32px] px-3 rounded-full text-xs font-bold text-white"
-              >
-                Tutup
-              </button>
-            </div>
-            <ul className="space-y-1.5 text-xs sm:text-sm text-[#e1ebff] list-disc pl-5">
-              <li>
-                4 pemain, masing-masing 13 kartu, putaran{' '}
-                <strong>berlawanan jarum jam</strong> (Bawah → Kanan → Atas → Kiri).
-              </li>
-              <li>Urutan angka: 3, 4, 5, 6, 7, 8, 9, 10, J, Q, K, A, <strong>2</strong>.</li>
-              <li>Urutan jenis: ♦ Wajik &lt; ♣ Keriting &lt; ♥ Hati &lt; ♠ Sekop.</li>
-              <li>Ronde 1 dimulai pemegang <strong>3♦</strong> (wajib sertakan 3♦).</li>
-              <li>
-                Kombinasi 5 kartu: Straight &lt; Flush &lt; Full House &lt; Four of a Kind &lt;
-                Straight Flush &lt; Royal Flush (10-J-Q-K-A &amp; J-Q-K-A-2).
-              </li>
-              <li>Straight sah 3-4-5-6-7 sampai <strong>J-Q-K-A-2</strong> (tanpa A-2-3-4-5).</li>
-              <li>
-                <strong>Bomb:</strong> lawan Four of a Kind ke atas dengan <strong>Pair 2</strong>{' '}
-                langsung menang ronde!
-              </li>
-              <li>
-                <strong>Joker Langka:</strong> maks. 1 di meja, mengalahkan kombinasi apa pun.
-              </li>
-              <li>
-                <strong>Pre-Play Show Off ×2:</strong> tunjukkan Joker, 2♠, 4oK, SF, atau RF sebelum
-                mulai → menang ×2 semua lawan, kalah kena penalti ×2.
-              </li>
-              <li>Bonus instan menang: Naga (13 kartu urut) &amp; Empat 2. Penalti sisa ≥10 (×2), 13 (×3).</li>
-            </ul>
-          </div>
-        </div>
+        <CapsaTutorialModal
+          compact={compact}
+          initialTab="tutorial"
+          onClose={() => setShowRulesModal(false)}
+          onStartBotPractice={() => void handleStartBot()}
+        />
       )}
     </div>
   );

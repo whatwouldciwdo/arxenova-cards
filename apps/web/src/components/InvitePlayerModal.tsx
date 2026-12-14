@@ -2,6 +2,11 @@ import { useCallback, useEffect, useState } from 'react';
 import { createPortal } from 'react-dom';
 import type { InviteCandidate } from '@arxenova/engine';
 import { api } from '../lib/api';
+import {
+  buildRoomInviteUrl,
+  canUseNativeShare,
+  copyTextToClipboard,
+} from '../lib/roomLink';
 import { useAppStore } from '../store/useAppStore';
 
 type InviteTab = 'friends' | 'lobby';
@@ -82,13 +87,45 @@ export function InvitePlayerModal({
 
   async function handleCopyCode() {
     if (!inviteCode) return;
+    const ok = await copyTextToClipboard(inviteCode);
+    showToast(
+      ok
+        ? lang === 'id'
+          ? `Kode ${inviteCode} disalin!`
+          : `Room code ${inviteCode} copied!`
+        : `Room code: ${inviteCode}`,
+    );
+  }
+
+  const shareUrl = buildRoomInviteUrl(inviteCode, roomId);
+
+  async function handleCopyLink() {
+    const ok = await copyTextToClipboard(shareUrl);
+    showToast(
+      ok
+        ? lang === 'id'
+          ? 'Link undangan meja disalin! Tempel ke WhatsApp/Discord.'
+          : 'Invite link copied! Paste into WhatsApp or Discord.'
+        : shareUrl,
+    );
+  }
+
+  async function handleNativeShare() {
+    if (!canUseNativeShare()) {
+      await handleCopyLink();
+      return;
+    }
     try {
-      await navigator.clipboard.writeText(inviteCode);
-      showToast(
-        lang === 'id' ? `Kode ${inviteCode} disalin!` : `Room code ${inviteCode} copied!`,
-      );
+      await navigator.share({
+        title: `Arxenova Cards — ${roomName}`,
+        text:
+          lang === 'id'
+            ? `Ayo gabung main Capsa Banting di meja "${roomName}"!`
+            : `Join my Capsa Banting table "${roomName}" on Arxenova Cards!`,
+        url: shareUrl,
+      });
     } catch {
-      showToast(`Room code: ${inviteCode}`);
+      // User cancelled native share sheet
     }
   }
 
@@ -161,6 +198,34 @@ export function InvitePlayerModal({
             >
               {lang === 'id' ? 'Tutup' : 'Close'}
             </button>
+          </div>
+        </div>
+
+        {/* Shareable Room Link Bar (WhatsApp / Discord) */}
+        <div className="rounded-2xl bg-[#242e42]/75 border border-white/12 px-3 py-2 flex items-center justify-between gap-2 shrink-0">
+          <div className="min-w-0">
+            <p className="text-[10px] font-bold uppercase tracking-wider text-[#98f0e0]">
+              {lang === 'id' ? 'Link Undangan Meja' : 'Shareable Table Link'}
+            </p>
+            <p className="text-[11px] font-mono text-white/85 truncate">{shareUrl}</p>
+          </div>
+          <div className="flex items-center gap-1.5 shrink-0">
+            <button
+              type="button"
+              onClick={() => void handleCopyLink()}
+              className="ref-cta-btn-sm min-h-[28px] px-3 rounded-full text-[10px] font-extrabold uppercase"
+            >
+              {lang === 'id' ? 'Salin Link' : 'Copy Link'}
+            </button>
+            {canUseNativeShare() && (
+              <button
+                type="button"
+                onClick={() => void handleNativeShare()}
+                className="sculpt-btn min-h-[28px] px-2.5 rounded-full text-[10px] font-bold text-[#98f0e0]"
+              >
+                {lang === 'id' ? 'Bagikan' : 'Share'}
+              </button>
+            )}
           </div>
         </div>
 
