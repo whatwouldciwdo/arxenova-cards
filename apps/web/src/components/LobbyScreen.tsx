@@ -5,6 +5,7 @@ import { copy } from '../lib/i18n';
 import { useViewportMode } from '../lib/useViewportMode';
 import { useAppStore } from '../store/useAppStore';
 import { AdminModal } from './AdminModal';
+import { InstallPwaButton } from './InstallPwaButton';
 import { ProfileModal } from './ProfileModal';
 
 type LobbyView = 'hub' | 'rooms' | 'bot' | 'private' | 'public' | 'leaderboard';
@@ -50,7 +51,13 @@ export function LobbyScreen() {
   const isSlate = tableTheme === 'slate';
   const t = copy[lang];
 
-  const [view, setView] = useState<LobbyView>('hub');
+  const [view, setView] = useState<LobbyView>(() => {
+    const sc = new URLSearchParams(window.location.search).get('shortcut');
+    if (sc === 'rooms' || sc === 'bot' || sc === 'private' || sc === 'public' || sc === 'leaderboard') {
+      return sc;
+    }
+    return 'hub';
+  });
   const [chipPlayTarget, setChipPlayTarget] = useState<'online' | 'bot'>('online');
   const [botDifficulty, setBotDifficulty] = useState<BotDifficulty>('medium');
   const [baseStake, setBaseStake] = useState(1_000);
@@ -303,6 +310,7 @@ export function LobbyScreen() {
 
         {/* Right: Sculpted Utility Pills */}
         <div className="flex items-center gap-1.5 shrink-0">
+          <InstallPwaButton compact={compact} />
           {user.role === 'admin' && (
             <button
               type="button"

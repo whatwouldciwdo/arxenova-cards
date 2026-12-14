@@ -398,7 +398,17 @@ function resolveWebDistDir(): string | null {
 
 const webDistDir = resolveWebDistDir();
 if (webDistDir) {
-  app.use(express.static(webDistDir));
+  app.use(
+    express.static(webDistDir, {
+      setHeaders: (res, filePath) => {
+        if (filePath.endsWith('sw.js')) {
+          res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
+        } else if (filePath.endsWith('.webmanifest')) {
+          res.setHeader('Content-Type', 'application/manifest+json; charset=utf-8');
+        }
+      },
+    }),
+  );
   app.get(/^\/(?!api|socket\.io).*/, (_req, res) => {
     res.sendFile(path.join(webDistDir, 'index.html'));
   });

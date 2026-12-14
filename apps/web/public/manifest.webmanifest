@@ -1,10 +1,50 @@
 {
-  "name": "Arxenova Cards — Capsa Banting & Poker",
-  "short_name": "Arxenova Cards",
+  "id": "/",
+  "name": "Arxenova Cards — Capsa Banting",
+  "short_name": "Arxenova",
   "start_url": "/",
+  "scope": "/",
   "display": "standalone",
+  "display_override": ["fullscreen", "standalone"],
   "orientation": "landscape",
   "background_color": "#343f54",
   "theme_color": "#3b4760",
-  "description": "Platform game kartu web Capsa Banting (Big Two) dengan chip virtual."
+  "categories": ["games", "entertainment"],
+  "description": "Platform game kartu web Capsa Banting (New Big2) multiplayer & vs Bot dengan chip virtual.",
+  "icons": [
+    {
+      "src": "/pwa/icon-192.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "/pwa/icon-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "/pwa/icon-maskable-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "maskable"
+    }
+  ],
+  "shortcuts": [
+    {
+      "name": "Cari Meja Capsa",
+      "short_name": "Cari Meja",
+      "description": "Langsung pilih taruhan Capsa Banting",
+      "url": "/?shortcut=rooms",
+      "icons": [{ "src": "/pwa/icon-192.png", "sizes": "192x192", "type": "image/png" }]
+    },
+    {
+      "name": "Main vs Bot",
+      "short_name": "vs Bot",
+      "description": "Latihan Capsa Banting melawan 3 Bot",
+      "url": "/?shortcut=bot",
+      "icons": [{ "src": "/pwa/icon-192.png", "sizes": "192x192", "type": "image/png" }]
+    }
+  ]
 }

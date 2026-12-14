@@ -3,6 +3,7 @@ import { api } from '../lib/api';
 import { copy } from '../lib/i18n';
 import { useViewportMode } from '../lib/useViewportMode';
 import { useAppStore } from '../store/useAppStore';
+import { InstallPwaButton } from './InstallPwaButton';
 
 export function AuthScreen() {
   const { setSession, lang, setLang, tableTheme, toggleTableTheme } = useAppStore();
@@ -102,6 +103,7 @@ export function AuthScreen() {
         </div>
 
         <div className="flex items-center gap-1.5">
+          <InstallPwaButton compact={compact} />
           <button
             type="button"
             onClick={toggleTableTheme}
