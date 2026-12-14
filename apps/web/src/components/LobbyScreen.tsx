@@ -4,6 +4,8 @@ import { api } from '../lib/api';
 import { copy } from '../lib/i18n';
 import { useViewportMode } from '../lib/useViewportMode';
 import { useAppStore } from '../store/useAppStore';
+import { AdminModal } from './AdminModal';
+import { ProfileModal } from './ProfileModal';
 
 type LobbyView = 'hub' | 'rooms' | 'bot' | 'private' | 'public' | 'leaderboard';
 
@@ -60,6 +62,8 @@ export function LobbyScreen() {
   const [loadingList, setLoadingList] = useState(false);
   const [actionBusy, setActionBusy] = useState(false);
   const [showRulesModal, setShowRulesModal] = useState(false);
+  const [showProfileModal, setShowProfileModal] = useState(false);
+  const [showAdminModal, setShowAdminModal] = useState(false);
 
   const fetchPublicRooms = useCallback(async () => {
     setLoadingList(true);
@@ -93,13 +97,15 @@ export function LobbyScreen() {
   useEffect(() => {
     function onKeyDown(e: KeyboardEvent) {
       if (e.key === 'Escape') {
-        if (showRulesModal) setShowRulesModal(false);
+        if (showAdminModal) setShowAdminModal(false);
+        else if (showProfileModal) setShowProfileModal(false);
+        else if (showRulesModal) setShowRulesModal(false);
         else if (view !== 'hub') setView('hub');
       }
     }
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [showRulesModal, view]);
+  }, [showAdminModal, showProfileModal, showRulesModal, view]);
 
   if (!user) return null;
 
@@ -198,11 +204,16 @@ export function LobbyScreen() {
           compact ? 'py-1.5' : 'px-5 py-2.5'
         }`}
       >
-        {/* Left: Sculpted Avatar Orb + Level + Name */}
-        <div className="flex items-center gap-2 min-w-0">
+        {/* Left: Clickable Sculpted Avatar Orb + Level + Name (opens Profile & Stats) */}
+        <button
+          type="button"
+          onClick={() => setShowProfileModal(true)}
+          title={lang === 'id' ? 'Buka Profil & Statistik' : 'Open Profile & Stats'}
+          className="group flex items-center gap-2 min-w-0 text-left rounded-full pr-2 py-0.5 hover:bg-white/10 transition-colors"
+        >
           <div className="relative shrink-0">
             <span
-              className={`sculpt-orb rounded-full text-white font-black flex items-center justify-center ${
+              className={`sculpt-orb rounded-full text-white font-black flex items-center justify-center group-hover:brightness-110 transition-all ${
                 compact ? 'w-8 h-8 text-xs' : 'w-11 h-11 text-sm'
               }`}
             >
@@ -214,11 +225,11 @@ export function LobbyScreen() {
           </div>
           <div className="min-w-0">
             <p
-              className={`font-extrabold text-white truncate leading-tight ${
+              className={`font-extrabold text-white truncate leading-tight flex items-center gap-1 ${
                 compact ? 'text-xs max-w-[115px]' : 'text-sm max-w-[180px]'
               }`}
             >
-              {user.displayName}
+              <span className="truncate">{user.displayName}</span>
             </p>
             <p className="text-[10px] text-white/70 flex items-center gap-1">
               <span
@@ -230,14 +241,16 @@ export function LobbyScreen() {
               />
               <span>
                 {socketConnected
-                  ? 'Online'
+                  ? lang === 'id'
+                    ? 'Profil & Statistik'
+                    : 'Profile & Stats'
                   : lang === 'id'
                     ? 'Menghubungkan...'
                     : 'Connecting...'}
               </span>
             </p>
           </div>
-        </div>
+        </button>
 
         {/* Center: Sculpted Recessed Chip Vault */}
         <div className="flex items-center gap-1.5">
@@ -290,6 +303,17 @@ export function LobbyScreen() {
 
         {/* Right: Sculpted Utility Pills */}
         <div className="flex items-center gap-1.5 shrink-0">
+          {user.role === 'admin' && (
+            <button
+              type="button"
+              onClick={() => setShowAdminModal(true)}
+              className={`sculpt-btn-gold rounded-full font-black text-[#1d1404] ${
+                compact ? 'min-h-[28px] px-2.5 text-[10px]' : 'min-h-[36px] px-3.5 text-xs'
+              }`}
+            >
+              👑 Admin
+            </button>
+          )}
           <button
             type="button"
             onClick={() => setShowRulesModal(true)}
@@ -999,6 +1023,14 @@ export function LobbyScreen() {
       >
         {t.disclaimer}
       </footer>
+
+      {showProfileModal && (
+        <ProfileModal compact={compact} onClose={() => setShowProfileModal(false)} />
+      )}
+
+      {showAdminModal && user.role === 'admin' && (
+        <AdminModal compact={compact} onClose={() => setShowAdminModal(false)} />
+      )}
 
       {/* Sculpted Glass Rules Modal */}
       {showRulesModal && (

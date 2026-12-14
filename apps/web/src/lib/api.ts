@@ -1,4 +1,11 @@
-import type { LeaderboardEntry, RoomSummary, UserProfile } from '@arxenova/engine';
+import type {
+  LeaderboardEntry,
+  PlayerReport,
+  ReportReason,
+  RoomSummary,
+  UserProfile,
+  WalletTransaction,
+} from '@arxenova/engine';
 
 const API_BASE = import.meta.env.VITE_API_URL || '';
 
@@ -51,6 +58,16 @@ export const api = {
   getMe(token: string) {
     return request<{ user: UserProfile }>('/api/me', {}, token);
   },
+  updateProfile(token: string, input: { displayName?: string; avatar?: string }) {
+    return request<{ user: UserProfile }>(
+      '/api/me/profile',
+      { method: 'PATCH', body: JSON.stringify(input) },
+      token,
+    );
+  },
+  getTransactions(token: string) {
+    return request<{ transactions: WalletTransaction[] }>('/api/me/transactions', {}, token);
+  },
   claimDailyBonus(token: string) {
     return request<{ user: UserProfile; added: number }>(
       '/api/wallet/daily-bonus',
@@ -62,6 +79,60 @@ export const api = {
     return request<{ user: UserProfile; added: number }>(
       '/api/wallet/refill',
       { method: 'POST' },
+      token,
+    );
+  },
+  createReport(
+    token: string,
+    input: {
+      targetId: string;
+      targetName: string;
+      roomId?: string;
+      reason: ReportReason;
+      details?: string;
+    },
+  ) {
+    return request<{ report: PlayerReport }>(
+      '/api/reports',
+      { method: 'POST', body: JSON.stringify(input) },
+      token,
+    );
+  },
+  blockUser(token: string, targetId: string) {
+    return request<{ blockedUserIds: string[] }>(
+      '/api/blocks',
+      { method: 'POST', body: JSON.stringify({ targetId }) },
+      token,
+    );
+  },
+  unblockUser(token: string, targetId: string) {
+    return request<{ blockedUserIds: string[] }>(
+      `/api/blocks/${encodeURIComponent(targetId)}`,
+      { method: 'DELETE' },
+      token,
+    );
+  },
+  adminListUsers(token: string, q = '') {
+    const qs = q.trim() ? `?q=${encodeURIComponent(q.trim())}` : '';
+    return request<{ users: UserProfile[] }>(`/api/admin/users${qs}`, {}, token);
+  },
+  adminInjectChips(
+    token: string,
+    input: { targetUserId: string; amount: number; note?: string },
+  ) {
+    return request<{ user: UserProfile; delta: number; transaction: WalletTransaction }>(
+      '/api/admin/inject-chips',
+      { method: 'POST', body: JSON.stringify(input) },
+      token,
+    );
+  },
+  adminListReports(token: string) {
+    return request<{ reports: PlayerReport[] }>('/api/admin/reports', {}, token);
+  },
+  adminUpdateReport(token: string, reportId: string, status: PlayerReport['status']) {
+    return request<{ report: PlayerReport }>(
+      `/api/admin/reports/${encodeURIComponent(reportId)}`,
+      { method: 'PATCH', body: JSON.stringify({ status }) },
       token,
     );
   },

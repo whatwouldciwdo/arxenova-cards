@@ -57,6 +57,8 @@ interface AppState {
 
   hydrateAuth: () => Promise<void>;
   setSession: (token: string, user: UserProfile) => void;
+  setUserProfile: (user: UserProfile) => void;
+  setBlockedUserIds: (blockedUserIds: string[]) => void;
   logout: () => void;
   refreshUser: () => Promise<void>;
 
@@ -152,6 +154,14 @@ export const useAppStore = create<AppState>((set, get) => ({
     localStorage.setItem(TOKEN_KEY, token);
     set({ token, user, authLoading: false });
     get().connectSocket(token);
+  },
+
+  setUserProfile: (user) => {
+    set({ user });
+  },
+
+  setBlockedUserIds: (blockedUserIds) => {
+    set((s) => (s.user ? { user: { ...s.user, blockedUserIds } } : s));
   },
 
   logout: () => {
@@ -269,8 +279,12 @@ export const useAppStore = create<AppState>((set, get) => ({
       set((s) => ({ chatMessages: [...s.chatMessages.slice(-49), msg] }));
     });
 
-    socket.on('wallet:updated', ({ chips }) => {
+    socket.on('wallet:updated', ({ chips, notice }) => {
       set((s) => (s.user ? { user: { ...s.user, chips } } : s));
+      if (notice) {
+        sound.play('win');
+        get().showToast(notice);
+      }
     });
 
     socket.on('error:notice', ({ message }) => {

@@ -234,11 +234,14 @@
 @keyframes throwFromBottom {
   0% {
     opacity: 0;
-    transform: translateY(115px) scale(1.16) rotate(-5deg);
+    transform: translateY(155px) scale(1.22) rotate(-7deg);
   }
-  68% {
+  22% {
     opacity: 1;
-    transform: translateY(-6px) scale(1.03) rotate(1deg);
+  }
+  74% {
+    opacity: 1;
+    transform: translateY(-9px) scale(1.05) rotate(1.5deg);
   }
   100% {
     opacity: 1;
@@ -249,11 +252,14 @@
 @keyframes throwFromTop {
   0% {
     opacity: 0;
-    transform: translateY(-105px) scale(0.86) rotate(5deg);
+    transform: translateY(-145px) scale(0.84) rotate(7deg);
   }
-  70% {
+  22% {
     opacity: 1;
-    transform: translateY(5px) scale(1.03) rotate(-1deg);
+  }
+  74% {
+    opacity: 1;
+    transform: translateY(8px) scale(1.05) rotate(-1.5deg);
   }
   100% {
     opacity: 1;
@@ -264,11 +270,14 @@
 @keyframes throwFromLeft {
   0% {
     opacity: 0;
-    transform: translateX(-140px) translateY(12px) scale(0.9) rotate(-12deg);
+    transform: translateX(-185px) translateY(16px) scale(0.88) rotate(-14deg);
   }
-  70% {
+  22% {
     opacity: 1;
-    transform: translateX(6px) scale(1.03) rotate(1.5deg);
+  }
+  74% {
+    opacity: 1;
+    transform: translateX(9px) scale(1.05) rotate(2deg);
   }
   100% {
     opacity: 1;
@@ -279,11 +288,14 @@
 @keyframes throwFromRight {
   0% {
     opacity: 0;
-    transform: translateX(140px) translateY(12px) scale(0.9) rotate(12deg);
+    transform: translateX(185px) translateY(16px) scale(0.88) rotate(14deg);
   }
-  70% {
+  22% {
     opacity: 1;
-    transform: translateX(-6px) scale(1.03) rotate(-1.5deg);
+  }
+  74% {
+    opacity: 1;
+    transform: translateX(-9px) scale(1.05) rotate(-2deg);
   }
   100% {
     opacity: 1;
@@ -292,44 +304,51 @@
 }
 
 .throw-from-bottom {
-  animation: throwFromBottom 260ms cubic-bezier(0.22, 1, 0.36, 1) forwards;
+  animation: throwFromBottom 580ms cubic-bezier(0.22, 0.9, 0.3, 1) forwards;
 }
 
 .throw-from-top {
-  animation: throwFromTop 260ms cubic-bezier(0.22, 1, 0.36, 1) forwards;
+  animation: throwFromTop 580ms cubic-bezier(0.22, 0.9, 0.3, 1) forwards;
 }
 
 .throw-from-left {
-  animation: throwFromLeft 260ms cubic-bezier(0.22, 1, 0.36, 1) forwards;
+  animation: throwFromLeft 580ms cubic-bezier(0.22, 0.9, 0.3, 1) forwards;
 }
 
 .throw-from-right {
-  animation: throwFromRight 260ms cubic-bezier(0.22, 1, 0.36, 1) forwards;
+  animation: throwFromRight 580ms cubic-bezier(0.22, 0.9, 0.3, 1) forwards;
 }
 
 /* Dealing Animation ("Membagikan Kartu") */
 @keyframes dealCardFly {
   0% {
     opacity: 0;
-    transform: translate(0, 0) scale(0.55) rotate(0deg);
+    transform: translate(0, 0) scale(0.58) rotate(0deg);
   }
-  20% {
+  18% {
+    opacity: 1;
+  }
+  82% {
     opacity: 1;
   }
   100% {
     opacity: 0;
-    transform: translate(var(--deal-tx, 0px), var(--deal-ty, 120px)) scale(0.9) rotate(var(--deal-rot, 10deg));
+    transform: translate(var(--deal-tx, 0px), var(--deal-ty, 130px)) scale(0.94) rotate(var(--deal-rot, 12deg));
   }
 }
 
 .animate-deal-fly {
-  animation: dealCardFly 420ms cubic-bezier(0.2, 0.8, 0.25, 1) forwards;
+  animation: dealCardFly 700ms cubic-bezier(0.22, 0.78, 0.28, 1) forwards;
 }
 
 @keyframes handDealIn {
   0% {
     opacity: 0;
-    transform: translateY(-48px) scale(0.75) rotate(-8deg);
+    transform: translateY(-76px) scale(0.72) rotate(-10deg);
+  }
+  72% {
+    opacity: 1;
+    transform: translateY(3px) scale(1.02) rotate(0.5deg);
   }
   100% {
     opacity: 1;
@@ -339,7 +358,7 @@
 
 .animate-hand-deal {
   opacity: 0;
-  animation: handDealIn 280ms cubic-bezier(0.22, 1, 0.36, 1) forwards;
+  animation: handDealIn 520ms cubic-bezier(0.22, 0.9, 0.32, 1) forwards;
 }
 
 /* Combo Callout & Show Card Spotlight */
@@ -400,6 +419,61 @@
   animation: countdownPop 340ms cubic-bezier(0.22, 1, 0.36, 1) forwards;
 }
 
+/* End-of-Round Flying Winner Chips & Floating Delta Settlement */
+@keyframes chipFlyToWinner {
+  0% {
+    left: var(--chip-sx, 50%);
+    top: var(--chip-sy, 50%);
+    opacity: 0;
+    transform: translate(-50%, -50%) scale(0.6) rotate(0deg);
+  }
+  15% {
+    opacity: 1;
+    transform: translate(-50%, -50%) scale(1.08) rotate(35deg);
+  }
+  82% {
+    opacity: 1;
+    transform: translate(-50%, -50%) scale(0.95) rotate(220deg);
+  }
+  100% {
+    left: var(--chip-ex, 50%);
+    top: var(--chip-ey, 50%);
+    opacity: 0;
+    transform: translate(-50%, -50%) scale(0.65) rotate(300deg);
+  }
+}
+
+.animate-chip-fly {
+  position: absolute;
+  left: var(--chip-sx, 50%);
+  top: var(--chip-sy, 50%);
+  opacity: 0;
+  animation: chipFlyToWinner 720ms cubic-bezier(0.22, 0.9, 0.32, 1) forwards;
+}
+
+@keyframes floatSettlementDelta {
+  0% {
+    opacity: 0;
+    transform: translate(-50%, 6px) scale(0.8);
+  }
+  20% {
+    opacity: 1;
+    transform: translate(-50%, -4px) scale(1.06);
+  }
+  80% {
+    opacity: 1;
+    transform: translate(-50%, -14px) scale(1);
+  }
+  100% {
+    opacity: 0;
+    transform: translate(-50%, -22px) scale(0.96);
+  }
+}
+
+.animate-float-delta {
+  animation: floatSettlementDelta 1200ms cubic-bezier(0.22, 1, 0.36, 1) forwards;
+}
+
 @media (prefers-reduced-motion: reduce) {
   .throw-from-bottom,
   .throw-from-top,
@@ -411,7 +485,9 @@
   .animate-show-reveal,
   .animate-countdown-pop,
   .animate-rotate-phone,
-  .animate-toast-in {
+  .animate-toast-in,
+  .animate-chip-fly,
+  .animate-float-delta {
     animation: none;
     opacity: 1;
   }

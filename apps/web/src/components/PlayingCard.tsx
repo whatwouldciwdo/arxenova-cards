@@ -101,7 +101,7 @@ export function PlayingCard({
   ].join(' ');
 
   const animStyle =
-    dealAnimIndex !== null ? { animationDelay: `${dealAnimIndex * 35}ms` } : undefined;
+    dealAnimIndex !== null ? { animationDelay: `${220 + dealAnimIndex * 95}ms` } : undefined;
 
   const label = isJoker
     ? cardId === 'JR'

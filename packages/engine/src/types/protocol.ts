@@ -11,14 +11,18 @@ import { CardId } from './cards.js';
 export type GameType = 'capsa' | 'holdem';
 export type RoomMode = 'bot' | 'private' | 'public';
 
+export type UserRole = 'user' | 'admin';
+
 export interface UserProfile {
   id: string;
   type: 'guest' | 'registered';
+  role: UserRole;
   displayName: string;
   avatar: string;
   email?: string;
   chips: number;
   level: number;
+  blockedUserIds: string[];
   stats: {
     capsa: {
       multiplayerPlayed: number;
@@ -30,6 +34,32 @@ export interface UserProfile {
   };
   lastDailyBonusAt?: string;
   lastRefillAt?: string;
+}
+
+export interface WalletTransaction {
+  id: string;
+  userId: string;
+  delta: number;
+  balanceAfter: number;
+  reason: 'initial' | 'round_win' | 'round_loss' | 'daily_bonus' | 'refill' | 'admin_inject';
+  note?: string;
+  refId?: string;
+  createdAt: string;
+}
+
+export type ReportReason = 'abusive_chat' | 'cheating_collusion' | 'stalling' | 'inappropriate_name';
+
+export interface PlayerReport {
+  id: string;
+  reporterId: string;
+  reporterName: string;
+  targetId: string;
+  targetName: string;
+  roomId?: string;
+  reason: ReportReason;
+  details?: string;
+  status: 'open' | 'reviewed' | 'resolved';
+  createdAt: string;
 }
 
 export interface RoomSummary {
@@ -154,6 +184,6 @@ export interface ServerToClientEvents {
   }) => void;
 
   'chat:message': (msg: ChatMessage) => void;
-  'wallet:updated': (payload: { chips: number }) => void;
+  'wallet:updated': (payload: { chips: number; notice?: string }) => void;
   'error:notice': (payload: { message: string }) => void;
 }

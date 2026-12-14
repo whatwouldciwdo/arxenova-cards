@@ -1,0 +1,57 @@
+services:
+  app:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: arxenova-cards-app
+    restart: unless-stopped
+    environment:
+      NODE_ENV: production
+      PORT: 4000
+      # Koneksi ke PostgreSQL eksternal (contoh: postgresql://postgres:<PASS>@10.8.140.69:5432/arxenova_cards)
+      # Jika database belum ada di PostgreSQL, aplikasi akan OTOMATIS membuatnya saat startup!
+      DATABASE_URL: ${DATABASE_URL}
+      POSTGRES_DB: ${POSTGRES_DB:-arxenova_cards}
+      DATABASE_SSL: ${DATABASE_SSL:-false}
+      JWT_SECRET: ${JWT_SECRET:-ganti-dengan-random-secret-minimal-32-karakter}
+      CORS_ORIGIN: ${CORS_ORIGIN:-https://cards.arxenovasocial.com}
+      ADMIN_EMAIL: ${ADMIN_EMAIL:-admin@arxenovasocial.com}
+      ADMIN_PASSWORD: ${ADMIN_PASSWORD:-GantiPasswordAdminKuat2026!}
+      ADMIN_DISPLAY_NAME: ${ADMIN_DISPLAY_NAME:-Admin Arxenova}
+    ports:
+      # Bind ke localhost agar akses publik lewat Cloudflare Tunnel (cloudflared)
+      - "127.0.0.1:${HOST_PORT:-4000}:4000"
+
+  # Opsional: jalankan cloudflared di dalam Docker dengan:
+  #   docker compose --profile tunnel up -d --build
+  # (Jika cloudflared sudah berjalan di host OS, cukup: docker compose up -d --build)
+  cloudflared:
+    image: cloudflare/cloudflared:latest
+    container_name: arxenova-cloudflared
+    profiles: ["tunnel"]
+    restart: unless-stopped
+    depends_on:
+      - app
+    command: tunnel --no-autoupdate run --token ${CLOUDFLARE_TUNNEL_TOKEN}
+
+  # Opsional: PostgreSQL lokal via Docker (hanya jika tidak memakai server PostgreSQL eksternal)
+  # Jalankan dengan: docker compose --profile local-db up -d
+  postgres:
+    image: postgres:16-alpine
+    container_name: arxenova-postgres
+    profiles: ["local-db"]
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-arxenova}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-changeme_strong_db_password}
+      POSTGRES_DB: ${POSTGRES_DB:-arxenova_cards}
+    volumes:
+      - arxenova_pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-arxenova} -d ${POSTGRES_DB:-arxenova_cards}"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+volumes:
+  arxenova_pgdata:

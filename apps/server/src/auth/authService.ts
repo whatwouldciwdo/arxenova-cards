@@ -5,6 +5,9 @@ import { Database, INITIAL_CHIPS, StoredUser } from '../store/database.js';
 
 const JWT_SECRET = process.env.JWT_SECRET || 'arxenova-dev-secret-change-in-prod';
 const TOKEN_TTL = '30d';
+const DEFAULT_ADMIN_EMAIL = 'admin@arxenovasocial.com';
+const DEFAULT_ADMIN_PASSWORD = 'AdminArxenova2026!';
+const ADMIN_INITIAL_CHIPS = 10_000_000;
 
 export interface AuthTokenPayload {
   userId: string;
@@ -19,29 +22,60 @@ export class AuthService {
     });
   }
 
-  verifyToken(token: string): StoredUser | null {
+  async verifyToken(token: string): Promise<StoredUser | null> {
     try {
       const decoded = jwt.verify(token, JWT_SECRET) as AuthTokenPayload;
       if (!decoded?.userId) return null;
-      return this.db.getUserById(decoded.userId);
+      return await this.db.getUserById(decoded.userId);
     } catch {
       return null;
     }
   }
 
-  loginAsGuest(customName?: string): { token: string; user: UserProfile } {
-    const suffix = crypto.randomInt(1000, 9999);
-    const cleanName = (customName ?? '').trim().slice(0, 20);
-    const displayName = cleanName.length >= 2 ? cleanName : `Tamu_${suffix}`;
-    const now = new Date().toISOString();
+  /**
+   * Ensures at least one Admin account exists based on ADMIN_EMAIL / ADMIN_PASSWORD env vars.
+   */
+  async ensureAdminAccount(): Promise<void> {
+    const email = (process.env.ADMIN_EMAIL || DEFAULT_ADMIN_EMAIL).trim().toLowerCase();
+    const password = process.env.ADMIN_PASSWORD || DEFAULT_ADMIN_PASSWORD;
+    const displayName = (process.env.ADMIN_DISPLAY_NAME || 'Admin Arxenova').trim();
 
-    const stored: StoredUser = {
-      id: `guest_${crypto.randomUUID()}`,
-      type: 'guest',
+    if (!process.env.ADMIN_PASSWORD) {
+      console.warn(
+        `[AUTH] ADMIN_PASSWORD belum diset di .env! Menggunakan password default untuk ${email}. Segera ubah di production.`,
+      );
+    }
+
+    const existing = await this.db.getUserByEmail(email);
+    if (existing) {
+      let changed = false;
+      if (existing.role !== 'admin') {
+        existing.role = 'admin';
+        changed = true;
+      }
+      if (process.env.ADMIN_PASSWORD && process.env.ADMIN_RESET_PASSWORD === 'true') {
+        existing.passwordHash = hashPassword(password);
+        changed = true;
+      }
+      if (changed) {
+        await this.db.saveUser(existing);
+      }
+      console.log(`[AUTH] Admin account ready: ${email} (role=admin)`);
+      return;
+    }
+
+    const now = new Date().toISOString();
+    const adminUser: StoredUser = {
+      id: `admin_${crypto.randomUUID()}`,
+      type: 'registered',
+      role: 'admin',
       displayName,
-      avatar: displayName.slice(0, 2).toUpperCase(),
-      chips: INITIAL_CHIPS,
-      level: 1,
+      email,
+      avatar: '👑',
+      passwordHash: hashPassword(password),
+      chips: ADMIN_INITIAL_CHIPS,
+      level: 99,
+      blockedUserIds: [],
       stats: {
         capsa: {
           multiplayerPlayed: 0,
@@ -55,19 +89,65 @@ export class AuthService {
       lastLoginAt: now,
     };
 
-    this.db.saveUser(stored);
+    await this.db.saveUser(adminUser);
+    await this.db.logTransaction({
+      userId: adminUser.id,
+      delta: ADMIN_INITIAL_CHIPS,
+      balanceAfter: ADMIN_INITIAL_CHIPS,
+      reason: 'initial',
+      note: 'Saldo awal akun Admin',
+    });
+    console.log(`[AUTH] Seeded Admin account: ${email}`);
+  }
+
+  async loginAsGuest(customName?: string): Promise<{ token: string; user: UserProfile }> {
+    const suffix = crypto.randomInt(1000, 9999);
+    const cleanName = (customName ?? '').trim().slice(0, 20);
+    const displayName = cleanName.length >= 2 ? cleanName : `Tamu_${suffix}`;
+    const now = new Date().toISOString();
+
+    const stored: StoredUser = {
+      id: `guest_${crypto.randomUUID()}`,
+      type: 'guest',
+      role: 'user',
+      displayName,
+      avatar: displayName.slice(0, 2).toUpperCase(),
+      chips: INITIAL_CHIPS,
+      level: 1,
+      blockedUserIds: [],
+      stats: {
+        capsa: {
+          multiplayerPlayed: 0,
+          multiplayerWon: 0,
+          botPlayed: 0,
+          botWon: 0,
+          biggestWin: 0,
+        },
+      },
+      createdAt: now,
+      lastLoginAt: now,
+    };
+
+    await this.db.saveUser(stored);
+    await this.db.logTransaction({
+      userId: stored.id,
+      delta: INITIAL_CHIPS,
+      balanceAfter: INITIAL_CHIPS,
+      reason: 'initial',
+      note: 'Chip awal pemain baru',
+    });
     return {
       token: this.signToken(stored.id),
       user: this.db.toPublicProfile(stored),
     };
   }
 
-  registerWithEmail(input: {
+  async registerWithEmail(input: {
     displayName: string;
     email: string;
     password: string;
     isAdultConfirmed: boolean;
-  }): { ok: true; token: string; user: UserProfile } | { ok: false; error: string } {
+  }): Promise<{ ok: true; token: string; user: UserProfile } | { ok: false; error: string }> {
     const displayName = input.displayName.trim();
     const email = input.email.trim().toLowerCase();
 
@@ -83,7 +163,7 @@ export class AuthService {
     if (input.password.length < 6) {
       return { ok: false, error: 'Password minimal 6 karakter.' };
     }
-    if (this.db.getUserByEmail(email)) {
+    if (await this.db.getUserByEmail(email)) {
       return { ok: false, error: 'Email sudah terdaftar. Silakan masuk.' };
     }
 
@@ -91,12 +171,14 @@ export class AuthService {
     const stored: StoredUser = {
       id: `usr_${crypto.randomUUID()}`,
       type: 'registered',
+      role: 'user',
       displayName,
       email,
       avatar: displayName.slice(0, 2).toUpperCase(),
       passwordHash: hashPassword(input.password),
       chips: INITIAL_CHIPS,
       level: 1,
+      blockedUserIds: [],
       stats: {
         capsa: {
           multiplayerPlayed: 0,
@@ -110,7 +192,14 @@ export class AuthService {
       lastLoginAt: now,
     };
 
-    this.db.saveUser(stored);
+    await this.db.saveUser(stored);
+    await this.db.logTransaction({
+      userId: stored.id,
+      delta: INITIAL_CHIPS,
+      balanceAfter: INITIAL_CHIPS,
+      reason: 'initial',
+      note: 'Chip awal registrasi',
+    });
     return {
       ok: true,
       token: this.signToken(stored.id),
@@ -118,12 +207,12 @@ export class AuthService {
     };
   }
 
-  loginWithEmail(input: {
+  async loginWithEmail(input: {
     email: string;
     password: string;
-  }): { ok: true; token: string; user: UserProfile } | { ok: false; error: string } {
+  }): Promise<{ ok: true; token: string; user: UserProfile } | { ok: false; error: string }> {
     const email = input.email.trim().toLowerCase();
-    const user = this.db.getUserByEmail(email);
+    const user = await this.db.getUserByEmail(email);
     if (!user || !user.passwordHash) {
       return { ok: false, error: 'Email atau password salah.' };
     }
@@ -132,7 +221,7 @@ export class AuthService {
     }
 
     user.lastLoginAt = new Date().toISOString();
-    this.db.saveUser(user);
+    await this.db.saveUser(user);
     return {
       ok: true,
       token: this.signToken(user.id),

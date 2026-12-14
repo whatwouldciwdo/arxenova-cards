@@ -1,16 +1,32 @@
+import fs from 'node:fs';
 import http from 'node:http';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import express from 'express';
 import cors from 'cors';
 import { Server } from 'socket.io';
-import { ClientToServerEvents, ServerToClientEvents } from '@arxenova/engine';
-import { Database } from './store/database.js';
+import {
+  ClientToServerEvents,
+  PlayerReport,
+  ReportReason,
+  ServerToClientEvents,
+} from '@arxenova/engine';
+import { Database, StoredUser } from './store/database.js';
 import { AuthService } from './auth/authService.js';
 import { RoomManager } from './rooms/roomManager.js';
 
 const PORT = Number(process.env.PORT || 4000);
 const CORS_ORIGIN = process.env.CORS_ORIGIN || '*';
+const VALID_REPORT_REASONS: ReportReason[] = [
+  'abusive_chat',
+  'cheating_collusion',
+  'stalling',
+  'inappropriate_name',
+];
+const VALID_REPORT_STATUSES: PlayerReport['status'][] = ['open', 'reviewed', 'resolved'];
 
 const app = express();
+app.set('trust proxy', 1);
 app.use(cors({ origin: CORS_ORIGIN }));
 app.use(express.json());
 
@@ -26,60 +42,80 @@ const roomManager = new RoomManager(io, db);
 
 // Health check
 app.get('/api/health', (_req, res) => {
-  res.json({ ok: true, service: 'arxenova-card-games-server', timestamp: Date.now() });
+  res.json({
+    ok: true,
+    service: 'arxenova-card-games-server',
+    db: db.getEngineMode(),
+    timestamp: Date.now(),
+  });
 });
 
 // Auth routes
-app.post('/api/auth/guest', (req, res) => {
-  const { displayName } = req.body ?? {};
-  const result = authService.loginAsGuest(typeof displayName === 'string' ? displayName : undefined);
-  res.json(result);
+app.post('/api/auth/guest', async (req, res) => {
+  try {
+    const { displayName } = req.body ?? {};
+    const result = await authService.loginAsGuest(
+      typeof displayName === 'string' ? displayName : undefined,
+    );
+    res.json(result);
+  } catch (err) {
+    console.error('[API] /api/auth/guest error:', err);
+    res.status(500).json({ error: 'Gagal membuat akun tamu.' });
+  }
 });
 
-app.post('/api/auth/register', (req, res) => {
-  const { displayName, email, password, isAdultConfirmed } = req.body ?? {};
-  const result = authService.registerWithEmail({
-    displayName: String(displayName ?? ''),
-    email: String(email ?? ''),
-    password: String(password ?? ''),
-    isAdultConfirmed: Boolean(isAdultConfirmed),
-  });
-  if (!result.ok) {
-    res.status(400).json({ error: result.error });
-    return;
+app.post('/api/auth/register', async (req, res) => {
+  try {
+    const { displayName, email, password, isAdultConfirmed } = req.body ?? {};
+    const result = await authService.registerWithEmail({
+      displayName: String(displayName ?? ''),
+      email: String(email ?? ''),
+      password: String(password ?? ''),
+      isAdultConfirmed: Boolean(isAdultConfirmed),
+    });
+    if (!result.ok) {
+      res.status(400).json({ error: result.error });
+      return;
+    }
+    res.json({ token: result.token, user: result.user });
+  } catch (err) {
+    console.error('[API] /api/auth/register error:', err);
+    res.status(500).json({ error: 'Gagal mendaftarkan akun.' });
   }
-  res.json({ token: result.token, user: result.user });
 });
 
-app.post('/api/auth/login', (req, res) => {
-  const { email, password } = req.body ?? {};
-  const result = authService.loginWithEmail({
-    email: String(email ?? ''),
-    password: String(password ?? ''),
-  });
-  if (!result.ok) {
-    res.status(401).json({ error: result.error });
-    return;
+app.post('/api/auth/login', async (req, res) => {
+  try {
+    const { email, password } = req.body ?? {};
+    const result = await authService.loginWithEmail({
+      email: String(email ?? ''),
+      password: String(password ?? ''),
+    });
+    if (!result.ok) {
+      res.status(401).json({ error: result.error });
+      return;
+    }
+    res.json({ token: result.token, user: result.user });
+  } catch (err) {
+    console.error('[API] /api/auth/login error:', err);
+    res.status(500).json({ error: 'Gagal masuk.' });
   }
-  res.json({ token: result.token, user: result.user });
 });
 
 app.post('/api/auth/google', (_req, res) => {
-  if (!process.env.GOOGLE_CLIENT_ID) {
-    res.status(501).json({
-      error:
-        'Google Sign-In belum dikonfigurasi di server (set GOOGLE_CLIENT_ID di .env). Gunakan login Tamu atau Email.',
-    });
-    return;
-  }
-  res.status(501).json({ error: 'Google token verification placeholder.' });
+  res.status(501).json({
+    error: 'Login Google akan hadir di update berikutnya. Gunakan login Email atau Tamu.',
+  });
 });
 
 // Helper to authenticate REST bearer token
-function requireUser(req: express.Request, res: express.Response) {
+async function requireUser(
+  req: express.Request,
+  res: express.Response,
+): Promise<StoredUser | null> {
   const header = req.headers.authorization;
   const token = header?.startsWith('Bearer ') ? header.slice(7) : '';
-  const user = token ? authService.verifyToken(token) : null;
+  const user = token ? await authService.verifyToken(token) : null;
   if (!user) {
     res.status(401).json({ error: 'Sesi tidak valid. Silakan login kembali.' });
     return null;
@@ -87,59 +123,325 @@ function requireUser(req: express.Request, res: express.Response) {
   return user;
 }
 
-app.get('/api/me', (req, res) => {
-  const user = requireUser(req, res);
+async function requireAdmin(
+  req: express.Request,
+  res: express.Response,
+): Promise<StoredUser | null> {
+  const user = await requireUser(req, res);
+  if (!user) return null;
+  if (user.role !== 'admin') {
+    res.status(403).json({ error: 'Akses ditolak. Fitur ini khusus Admin.' });
+    return null;
+  }
+  return user;
+}
+
+// Profile & Wallet routes
+app.get('/api/me', async (req, res) => {
+  const user = await requireUser(req, res);
   if (!user) return;
   res.json({ user: db.toPublicProfile(user) });
 });
 
-app.post('/api/wallet/daily-bonus', (req, res) => {
-  const user = requireUser(req, res);
-  if (!user) return;
-  const result = db.claimDailyBonus(user.id);
-  if (!result.ok) {
-    res.status(400).json({ error: result.error });
-    return;
+app.patch('/api/me/profile', async (req, res) => {
+  try {
+    const user = await requireUser(req, res);
+    if (!user) return;
+    const { displayName, avatar } = req.body ?? {};
+    const result = await db.updateProfile(user.id, {
+      displayName: typeof displayName === 'string' ? displayName : undefined,
+      avatar: typeof avatar === 'string' ? avatar : undefined,
+    });
+    if (!result.ok) {
+      res.status(400).json({ error: result.error });
+      return;
+    }
+    roomManager.notifyProfileUpdated(result.user.id, result.user.displayName, result.user.avatar);
+    res.json({ user: db.toPublicProfile(result.user) });
+  } catch (err) {
+    console.error('[API] PATCH /api/me/profile error:', err);
+    res.status(500).json({ error: 'Gagal memperbarui profil.' });
   }
-  res.json({ user: db.toPublicProfile(result.user), added: result.added });
 });
 
-app.post('/api/wallet/refill', (req, res) => {
-  const user = requireUser(req, res);
-  if (!user) return;
-  const result = db.claimBankruptcyRefill(user.id);
-  if (!result.ok) {
-    res.status(400).json({ error: result.error });
-    return;
+app.get('/api/me/transactions', async (req, res) => {
+  try {
+    const user = await requireUser(req, res);
+    if (!user) return;
+    const transactions = await db.getUserTransactions(user.id, 20);
+    res.json({ transactions });
+  } catch (err) {
+    console.error('[API] GET /api/me/transactions error:', err);
+    res.status(500).json({ error: 'Gagal memuat riwayat chip.' });
   }
-  res.json({ user: db.toPublicProfile(result.user), added: result.added });
+});
+
+app.post('/api/wallet/daily-bonus', async (req, res) => {
+  try {
+    const user = await requireUser(req, res);
+    if (!user) return;
+    const result = await db.claimDailyBonus(user.id);
+    if (!result.ok) {
+      res.status(400).json({ error: result.error });
+      return;
+    }
+    roomManager.notifyWalletUpdated(result.user.id, result.user.chips);
+    res.json({ user: db.toPublicProfile(result.user), added: result.added });
+  } catch (err) {
+    console.error('[API] daily-bonus error:', err);
+    res.status(500).json({ error: 'Gagal mengklaim bonus harian.' });
+  }
+});
+
+app.post('/api/wallet/refill', async (req, res) => {
+  try {
+    const user = await requireUser(req, res);
+    if (!user) return;
+    const result = await db.claimBankruptcyRefill(user.id);
+    if (!result.ok) {
+      res.status(400).json({ error: result.error });
+      return;
+    }
+    roomManager.notifyWalletUpdated(result.user.id, result.user.chips);
+    res.json({ user: db.toPublicProfile(result.user), added: result.added });
+  } catch (err) {
+    console.error('[API] refill error:', err);
+    res.status(500).json({ error: 'Gagal mengisi ulang chip.' });
+  }
+});
+
+// Safety: Report & Block
+app.post('/api/reports', async (req, res) => {
+  try {
+    const user = await requireUser(req, res);
+    if (!user) return;
+    const { targetId, targetName, roomId, reason, details } = req.body ?? {};
+    if (typeof targetId !== 'string' || !targetId.trim()) {
+      res.status(400).json({ error: 'Target pemain tidak valid.' });
+      return;
+    }
+    if (targetId === user.id) {
+      res.status(400).json({ error: 'Tidak dapat melaporkan diri sendiri.' });
+      return;
+    }
+    if (!VALID_REPORT_REASONS.includes(reason as ReportReason)) {
+      res.status(400).json({ error: 'Alasan laporan tidak valid.' });
+      return;
+    }
+
+    const report = await db.createReport({
+      reporterId: user.id,
+      reporterName: user.displayName,
+      targetId: targetId.trim(),
+      targetName: typeof targetName === 'string' && targetName.trim() ? targetName.trim() : targetId.trim(),
+      roomId: typeof roomId === 'string' ? roomId : undefined,
+      reason: reason as ReportReason,
+      details: typeof details === 'string' ? details : undefined,
+    });
+    res.json({ report });
+  } catch (err) {
+    console.error('[API] POST /api/reports error:', err);
+    res.status(500).json({ error: 'Gagal mengirim laporan.' });
+  }
+});
+
+app.post('/api/blocks', async (req, res) => {
+  try {
+    const user = await requireUser(req, res);
+    if (!user) return;
+    const { targetId } = req.body ?? {};
+    if (typeof targetId !== 'string' || !targetId.trim()) {
+      res.status(400).json({ error: 'Target pemain tidak valid.' });
+      return;
+    }
+    const blockedUserIds = await db.blockUser(user.id, targetId.trim());
+    res.json({ blockedUserIds });
+  } catch (err) {
+    console.error('[API] POST /api/blocks error:', err);
+    res.status(500).json({ error: 'Gagal memblokir pemain.' });
+  }
+});
+
+app.delete('/api/blocks/:targetId', async (req, res) => {
+  try {
+    const user = await requireUser(req, res);
+    if (!user) return;
+    const targetId = String(req.params.targetId || '').trim();
+    if (!targetId) {
+      res.status(400).json({ error: 'Target pemain tidak valid.' });
+      return;
+    }
+    const blockedUserIds = await db.unblockUser(user.id, targetId);
+    res.json({ blockedUserIds });
+  } catch (err) {
+    console.error('[API] DELETE /api/blocks error:', err);
+    res.status(500).json({ error: 'Gagal membuka blokir pemain.' });
+  }
+});
+
+// Admin routes
+app.get('/api/admin/users', async (req, res) => {
+  try {
+    const admin = await requireAdmin(req, res);
+    if (!admin) return;
+    const q = typeof req.query.q === 'string' ? req.query.q : '';
+    const users = await db.listUsers(q, 60);
+    res.json({ users });
+  } catch (err) {
+    console.error('[API] GET /api/admin/users error:', err);
+    res.status(500).json({ error: 'Gagal memuat daftar pengguna.' });
+  }
+});
+
+app.post('/api/admin/inject-chips', async (req, res) => {
+  try {
+    const admin = await requireAdmin(req, res);
+    if (!admin) return;
+    const { targetUserId, amount, note } = req.body ?? {};
+    if (typeof targetUserId !== 'string' || !targetUserId.trim()) {
+      res.status(400).json({ error: 'Pilih pengguna target terlebih dahulu.' });
+      return;
+    }
+    const result = await db.injectChips(
+      targetUserId.trim(),
+      Number(amount),
+      admin.id,
+      typeof note === 'string' ? note : undefined,
+    );
+    if (!result.ok) {
+      res.status(400).json({ error: result.error });
+      return;
+    }
+
+    const formattedDelta = `${result.delta >= 0 ? '+' : ''}${result.delta.toLocaleString('id-ID')}`;
+    const notice =
+      result.delta >= 0
+        ? `Admin menyuntikkan ${formattedDelta} chip ke akunmu!`
+        : `Saldo chip disesuaikan oleh Admin (${formattedDelta}).`;
+
+    roomManager.notifyWalletUpdated(result.user.id, result.user.chips, notice);
+
+    res.json({
+      user: db.toPublicProfile(result.user),
+      delta: result.delta,
+      transaction: result.transaction,
+    });
+  } catch (err) {
+    console.error('[API] POST /api/admin/inject-chips error:', err);
+    res.status(500).json({ error: 'Gagal menyuntikkan chip.' });
+  }
+});
+
+app.get('/api/admin/reports', async (req, res) => {
+  try {
+    const admin = await requireAdmin(req, res);
+    if (!admin) return;
+    const reports = await db.listReports(60);
+    res.json({ reports });
+  } catch (err) {
+    console.error('[API] GET /api/admin/reports error:', err);
+    res.status(500).json({ error: 'Gagal memuat daftar laporan.' });
+  }
+});
+
+app.patch('/api/admin/reports/:id', async (req, res) => {
+  try {
+    const admin = await requireAdmin(req, res);
+    if (!admin) return;
+    const status = req.body?.status as PlayerReport['status'];
+    if (!VALID_REPORT_STATUSES.includes(status)) {
+      res.status(400).json({ error: 'Status laporan tidak valid.' });
+      return;
+    }
+    const updated = await db.updateReportStatus(String(req.params.id), status);
+    if (!updated) {
+      res.status(404).json({ error: 'Laporan tidak ditemukan.' });
+      return;
+    }
+    res.json({ report: updated });
+  } catch (err) {
+    console.error('[API] PATCH /api/admin/reports error:', err);
+    res.status(500).json({ error: 'Gagal memperbarui laporan.' });
+  }
 });
 
 app.get('/api/rooms', (_req, res) => {
   res.json({ rooms: roomManager.listPublicRooms() });
 });
 
-app.get('/api/leaderboard', (_req, res) => {
-  res.json({ leaderboard: db.getMultiplayerLeaderboard(25) });
+app.get('/api/leaderboard', async (_req, res) => {
+  try {
+    const leaderboard = await db.getMultiplayerLeaderboard(25);
+    res.json({ leaderboard });
+  } catch (err) {
+    console.error('[API] GET /api/leaderboard error:', err);
+    res.status(500).json({ error: 'Gagal memuat papan peringkat.' });
+  }
 });
+
+// Single-subdomain production hosting: serve built React SPA if present
+function resolveWebDistDir(): string | null {
+  const currentFile = fileURLToPath(import.meta.url);
+  const serverDir = path.resolve(path.dirname(currentFile), '..');
+  const candidates = [
+    path.resolve(serverDir, '../web/dist'),
+    path.resolve(process.cwd(), 'apps/web/dist'),
+    path.resolve(process.cwd(), '../web/dist'),
+  ];
+  for (const dir of candidates) {
+    if (fs.existsSync(path.join(dir, 'index.html'))) {
+      return dir;
+    }
+  }
+  return null;
+}
+
+const webDistDir = resolveWebDistDir();
+if (webDistDir) {
+  app.use(express.static(webDistDir));
+  app.get(/^\/(?!api|socket\.io).*/, (_req, res) => {
+    res.sendFile(path.join(webDistDir, 'index.html'));
+  });
+  console.log(`[Arxenova Server] Serving static web frontend from ${webDistDir}`);
+}
 
 // Socket.IO auth middleware
 io.use((socket, next) => {
   const token = typeof socket.handshake.auth?.token === 'string' ? socket.handshake.auth.token : '';
-  const user = token ? authService.verifyToken(token) : null;
-  if (!user) {
+  if (!token) {
     next(new Error('UNAUTHORIZED'));
     return;
   }
-  socket.data.user = user;
-  next();
+  authService
+    .verifyToken(token)
+    .then((user) => {
+      if (!user) {
+        next(new Error('UNAUTHORIZED'));
+        return;
+      }
+      socket.data.user = user;
+      next();
+    })
+    .catch(() => next(new Error('UNAUTHORIZED')));
 });
 
 io.on('connection', (socket) => {
-  const user = socket.data.user;
+  const user = socket.data.user as StoredUser;
   roomManager.handleConnection(socket, user);
 });
 
-httpServer.listen(PORT, () => {
-  console.log(`[Arxenova Server] Listening on http://localhost:${PORT}`);
+async function bootstrap(): Promise<void> {
+  await db.init();
+  await authService.ensureAdminAccount();
+
+  httpServer.listen(PORT, () => {
+    console.log(
+      `[Arxenova Server] Listening on http://localhost:${PORT} (db=${db.getEngineMode()})`,
+    );
+  });
+}
+
+bootstrap().catch((err) => {
+  console.error('[Arxenova Server] Fatal startup error:', err);
+  process.exit(1);
 });

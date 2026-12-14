@@ -1,15 +1,18 @@
 import { CSSProperties, FormEvent, useEffect, useMemo, useRef, useState } from 'react';
 import {
   CapsaComboType,
+  CapsaRoundResult,
   CardId,
   evaluateCombo,
   getHintCombo,
+  ReportReason,
   scanHandCombos,
   ShowCardCategory,
   ShowOffRecord,
   sortCapsaCardsByRank,
   sortCapsaCardsBySuit,
 } from '@arxenova/engine';
+import { api } from '../lib/api';
 import { copy } from '../lib/i18n';
 import { useViewportMode } from '../lib/useViewportMode';
 import { useAppStore } from '../store/useAppStore';
@@ -17,6 +20,13 @@ import { PlayingCard } from './PlayingCard';
 import { TurnGauge } from './TurnGauge';
 
 const QUICK_REACTIONS = ['Mantap!', 'Aduh!', 'Banting!', 'GG!'];
+
+const REPORT_REASONS: { id: ReportReason; label: string }[] = [
+  { id: 'abusive_chat', label: 'Chat Kasar / Toxic' },
+  { id: 'cheating_collusion', label: 'Curang / Kolusi' },
+  { id: 'stalling', label: 'Sengaja Lama (Stalling)' },
+  { id: 'inappropriate_name', label: 'Nama Tidak Pantas' },
+];
 
 const BIG_COMBO_TYPES = new Set<CapsaComboType>([
   'TRIPLE',
@@ -34,6 +44,7 @@ type SortMode = 'rank' | 'suit';
 export function CapsaTable() {
   const {
     user,
+    token,
     activeRoom,
     chatMessages,
     shownCardsEvent,
@@ -54,6 +65,7 @@ export function CapsaTable() {
     startRoom,
     leaveRoom,
     sendChat,
+    setBlockedUserIds,
     showToast,
   } = useAppStore();
 
@@ -78,6 +90,20 @@ export function CapsaTable() {
   const [isDealing, setIsDealing] = useState(false);
   const lastDealtRoundRef = useRef<number>(0);
 
+  // Flying chips settlement animation before Round Result modal opens
+  const [chipFlightResult, setChipFlightResult] = useState<CapsaRoundResult | null>(null);
+  const [showRoundModal, setShowRoundModal] = useState(false);
+  const lastResultRoundRef = useRef<number>(0);
+
+  // Multiplayer Report & Block UI state
+  const [playerMenuSeatIdx, setPlayerMenuSeatIdx] = useState<number | null>(null);
+  const [reportTarget, setReportTarget] = useState<{ playerId: string; displayName: string } | null>(
+    null,
+  );
+  const [reportReason, setReportReason] = useState<ReportReason>('abusive_chat');
+  const [reportDetails, setReportDetails] = useState('');
+  const [reportBusy, setReportBusy] = useState(false);
+
   const [comboBanner, setComboBanner] = useState<{
     key: string;
     label: string;
@@ -86,6 +112,37 @@ export function CapsaTable() {
   const lastPlayKeyRef = useRef<string | null>(null);
 
   const state = activeRoom?.state;
+
+  // Trigger flying chips animation at ROUND_END before showing summary modal
+  useEffect(() => {
+    if (!state) return;
+    if (state.phase === 'ROUND_END' && state.lastResult) {
+      const roundNo = state.lastResult.roundNumber;
+      if (roundNo !== lastResultRoundRef.current) {
+        lastResultRoundRef.current = roundNo;
+        setChipFlightResult(state.lastResult);
+        setShowRoundModal(false);
+        const modalTimer = setTimeout(() => {
+          setShowRoundModal(true);
+        }, 1150);
+        const clearFlightTimer = setTimeout(() => {
+          setChipFlightResult(null);
+        }, 1450);
+        return () => {
+          clearTimeout(modalTimer);
+          clearTimeout(clearFlightTimer);
+        };
+      } else {
+        setShowRoundModal(true);
+      }
+    } else {
+      setShowRoundModal(false);
+      setChipFlightResult(null);
+      if (state.phase === 'WAITING') {
+        lastResultRoundRef.current = 0;
+      }
+    }
+  }, [state?.phase, state?.lastResult]);
 
   // Trigger dealing animation & reset custom groups on each new round
   useEffect(() => {
@@ -98,7 +155,7 @@ export function CapsaTable() {
       setCustomGroups([]);
       setOpenShowOffSeats({});
       setIsDealing(true);
-      const timer = setTimeout(() => setIsDealing(false), 1050);
+      const timer = setTimeout(() => setIsDealing(false), 2350);
       return () => clearTimeout(timer);
     }
     if (state.phase === 'WAITING') {
@@ -121,6 +178,8 @@ export function CapsaTable() {
       if (e.key === 'Escape') {
         setMenuOpen(false);
         setChatOpen(false);
+        setPlayerMenuSeatIdx(null);
+        setReportTarget(null);
       }
     }
     window.addEventListener('keydown', onKeyDown);
@@ -338,6 +397,52 @@ export function CapsaTable() {
     if (!chatInput.trim()) return;
     await sendChat(chatInput.trim(), false);
     setChatInput('');
+  }
+
+  const blockedSet = new Set(user.blockedUserIds ?? []);
+  const visibleChatMessages = chatMessages.filter((m) => !blockedSet.has(m.senderId));
+  const hiddenChatCount = chatMessages.length - visibleChatMessages.length;
+
+  async function handleToggleBlockPlayer(targetId: string, targetName: string) {
+    if (!token) return;
+    const currentlyBlocked = blockedSet.has(targetId);
+    try {
+      const res = currentlyBlocked
+        ? await api.unblockUser(token, targetId)
+        : await api.blockUser(token, targetId);
+      setBlockedUserIds(res.blockedUserIds);
+      setPlayerMenuSeatIdx(null);
+      showToast(
+        currentlyBlocked
+          ? `Blokir ${targetName} dibuka.`
+          : `${targetName} diblokir. Pesan chat-nya disembunyikan.`,
+      );
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Gagal memperbarui status blokir.');
+    }
+  }
+
+  async function handleSubmitReport(e: FormEvent) {
+    e.preventDefault();
+    if (!token || !reportTarget || reportBusy) return;
+    setReportBusy(true);
+    try {
+      await api.createReport(token, {
+        targetId: reportTarget.playerId,
+        targetName: reportTarget.displayName,
+        roomId: activeRoom?.roomId,
+        reason: reportReason,
+        details: reportDetails.trim() || undefined,
+      });
+      showToast(`Laporan terhadap ${reportTarget.displayName} terkirim ke Admin.`);
+      setReportTarget(null);
+      setReportDetails('');
+      setReportReason('abusive_chat');
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Gagal mengirim laporan.');
+    } finally {
+      setReportBusy(false);
+    }
   }
 
   return (
@@ -838,6 +943,15 @@ export function CapsaTable() {
             )}
           </div>
 
+          {/* Flying Winner Chips & Floating Settlement Overlay */}
+          {chipFlightResult && !isCountingDown && (
+            <ChipFlightOverlay
+              result={chipFlightResult}
+              mySeatIdx={mySeatIdx}
+              compact={compact}
+            />
+          )}
+
           {/* RIM-PERCHED SEAT ORBS (Top, Right, Left — Counter-Clockwise!) */}
           {/* Top Seat perched on upper rail */}
           <div
@@ -864,6 +978,21 @@ export function CapsaTable() {
                 }
                 cardStyle={cardStyle}
                 fourColor={fourColorDeck}
+                isBlocked={blockedSet.has(seatTop.playerId)}
+                menuOpen={playerMenuSeatIdx === seatTop.seatIndex}
+                onToggleMenu={
+                  !seatTop.isBot
+                    ? () =>
+                        setPlayerMenuSeatIdx((curr) =>
+                          curr === seatTop.seatIndex ? null : seatTop.seatIndex,
+                        )
+                    : undefined
+                }
+                onBlock={() => void handleToggleBlockPlayer(seatTop.playerId, seatTop.displayName)}
+                onReport={() => {
+                  setPlayerMenuSeatIdx(null);
+                  setReportTarget({ playerId: seatTop.playerId, displayName: seatTop.displayName });
+                }}
                 onToggleShowOff={() => toggleSeatShowOff(seatTop.seatIndex)}
               />
             ) : (
@@ -896,6 +1025,26 @@ export function CapsaTable() {
                 }
                 cardStyle={cardStyle}
                 fourColor={fourColorDeck}
+                isBlocked={blockedSet.has(seatLeft.playerId)}
+                menuOpen={playerMenuSeatIdx === seatLeft.seatIndex}
+                onToggleMenu={
+                  !seatLeft.isBot
+                    ? () =>
+                        setPlayerMenuSeatIdx((curr) =>
+                          curr === seatLeft.seatIndex ? null : seatLeft.seatIndex,
+                        )
+                    : undefined
+                }
+                onBlock={() =>
+                  void handleToggleBlockPlayer(seatLeft.playerId, seatLeft.displayName)
+                }
+                onReport={() => {
+                  setPlayerMenuSeatIdx(null);
+                  setReportTarget({
+                    playerId: seatLeft.playerId,
+                    displayName: seatLeft.displayName,
+                  });
+                }}
                 onToggleShowOff={() => toggleSeatShowOff(seatLeft.seatIndex)}
               />
             ) : (
@@ -928,6 +1077,26 @@ export function CapsaTable() {
                 }
                 cardStyle={cardStyle}
                 fourColor={fourColorDeck}
+                isBlocked={blockedSet.has(seatRight.playerId)}
+                menuOpen={playerMenuSeatIdx === seatRight.seatIndex}
+                onToggleMenu={
+                  !seatRight.isBot
+                    ? () =>
+                        setPlayerMenuSeatIdx((curr) =>
+                          curr === seatRight.seatIndex ? null : seatRight.seatIndex,
+                        )
+                    : undefined
+                }
+                onBlock={() =>
+                  void handleToggleBlockPlayer(seatRight.playerId, seatRight.displayName)
+                }
+                onReport={() => {
+                  setPlayerMenuSeatIdx(null);
+                  setReportTarget({
+                    playerId: seatRight.playerId,
+                    displayName: seatRight.displayName,
+                  });
+                }}
                 onToggleShowOff={() => toggleSeatShowOff(seatRight.seatIndex)}
               />
             ) : (
@@ -966,9 +1135,9 @@ export function CapsaTable() {
             >
               <path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z" />
             </svg>
-            {chatMessages.length > 0 && (
+            {visibleChatMessages.length > 0 && (
               <span className="absolute -top-0.5 -right-0.5 min-w-[16px] h-4 px-1 rounded-full bg-[#f06595] text-white text-[9px] font-black flex items-center justify-center">
-                {chatMessages.length}
+                {visibleChatMessages.length}
               </span>
             )}
           </button>
@@ -1226,10 +1395,15 @@ export function CapsaTable() {
             </button>
           </div>
           <div className={`${compact ? 'h-28' : 'h-44'} overflow-y-auto p-2.5 space-y-1.5 text-xs`}>
-            {chatMessages.length === 0 ? (
+            {hiddenChatCount > 0 && (
+              <p className="text-[10px] text-white/50 italic text-center">
+                {hiddenChatCount} pesan dari pemain diblokir disembunyikan.
+              </p>
+            )}
+            {visibleChatMessages.length === 0 ? (
               <p className="text-white/55 text-center py-4">Belum ada pesan.</p>
             ) : (
-              chatMessages.map((m) => (
+              visibleChatMessages.map((m) => (
                 <div key={m.id} className="leading-snug">
                   <span className="font-bold text-[#74c0fc]">{m.senderName}: </span>
                   <span className="text-[#f1f5ff]">{m.text}</span>
@@ -1268,8 +1442,76 @@ export function CapsaTable() {
         </aside>
       )}
 
-      {/* ROUND RESULT MODAL */}
-      {state.phase === 'ROUND_END' && state.lastResult && !isCountingDown && (
+      {/* REPORT PLAYER MODAL (Multiplayer Safety) */}
+      {reportTarget && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="report-player-title"
+          className="fixed inset-0 z-50 bg-black/65 backdrop-blur-sm flex items-center justify-center p-3"
+        >
+          <form
+            onSubmit={handleSubmitReport}
+            className={`glass-panel rounded-3xl max-w-md w-full max-h-[90dvh] overflow-y-auto ${
+              compact ? 'p-3.5 space-y-2' : 'p-5 space-y-3.5'
+            }`}
+          >
+            <div className="flex items-center justify-between gap-2">
+              <h2 id="report-player-title" className={`font-black text-white ${compact ? 'text-sm' : 'text-base'}`}>
+                Laporkan {reportTarget.displayName}
+              </h2>
+              <button
+                type="button"
+                onClick={() => setReportTarget(null)}
+                className="sculpt-btn min-h-[28px] px-2.5 rounded-full text-xs font-bold text-white"
+              >
+                Batal
+              </button>
+            </div>
+
+            <div className="grid grid-cols-2 gap-1.5">
+              {REPORT_REASONS.map((r) => (
+                <button
+                  key={r.id}
+                  type="button"
+                  onClick={() => setReportReason(r.id)}
+                  className={`rounded-xl font-bold text-left border transition-all ${
+                    compact ? 'min-h-[30px] px-2.5 text-[10px]' : 'min-h-[36px] px-3 text-xs'
+                  } ${
+                    reportReason === r.id
+                      ? 'bg-[#d4447c]/35 border-[#ff87a6] text-white'
+                      : 'bg-[#242e42]/75 border-white/12 text-white/75 hover:text-white'
+                  }`}
+                >
+                  {r.label}
+                </button>
+              ))}
+            </div>
+
+            <textarea
+              rows={compact ? 2 : 3}
+              maxLength={240}
+              value={reportDetails}
+              onChange={(e) => setReportDetails(e.target.value)}
+              placeholder="Detail tambahan (opsional)..."
+              className="w-full sculpt-input rounded-2xl p-2.5 text-xs resize-none"
+            />
+
+            <button
+              type="submit"
+              disabled={reportBusy}
+              className={`w-full sculpt-btn-pink rounded-2xl text-white font-black disabled:opacity-50 ${
+                compact ? 'min-h-[34px] text-xs' : 'min-h-[42px] text-sm'
+              }`}
+            >
+              {reportBusy ? 'Mengirim...' : 'Kirim Laporan ke Admin'}
+            </button>
+          </form>
+        </div>
+      )}
+
+      {/* ROUND RESULT MODAL (opens after flying chips animation finishes) */}
+      {state.phase === 'ROUND_END' && state.lastResult && showRoundModal && !isCountingDown && (
         <div
           role="dialog"
           aria-modal="true"
@@ -1390,9 +1632,15 @@ function SeatOrb({
   showOffOpen,
   cardStyle,
   fourColor,
+  isBlocked,
+  menuOpen,
+  onToggleMenu,
+  onBlock,
+  onReport,
   onToggleShowOff,
 }: {
   seat: {
+    playerId: string;
     displayName: string;
     avatar: string;
     isBot: boolean;
@@ -1410,24 +1658,42 @@ function SeatOrb({
   showOffOpen: boolean;
   cardStyle: 'modern' | 'classic';
   fourColor: boolean;
+  isBlocked: boolean;
+  menuOpen: boolean;
+  onToggleMenu?: () => void;
+  onBlock: () => void;
+  onReport: () => void;
   onToggleShowOff: () => void;
 }) {
+  const menuPositionClass =
+    position === 'top'
+      ? 'top-full left-1/2 -translate-x-1/2 mt-1.5'
+      : position === 'left'
+        ? 'left-full top-1/2 -translate-y-1/2 ml-2'
+        : 'right-full top-1/2 -translate-y-1/2 mr-2';
+
   return (
     <div
-      className={`flex items-center gap-1.5 ${
+      className={`relative flex items-center gap-1.5 ${
         position === 'top' ? 'flex-row' : 'flex-col'
       }`}
     >
       <div className="relative flex flex-col items-center">
-        {/* Circular Avatar Orb with Active Turn Ring */}
-        <div
-          className={`relative rounded-full flex items-center justify-center font-black shadow-lg transition-transform ${
+        {/* Circular Avatar Orb with Active Turn Ring (clickable for human opponents: Report / Block) */}
+        <button
+          type="button"
+          disabled={!onToggleMenu}
+          onClick={onToggleMenu}
+          title={
+            onToggleMenu ? `Opsi pemain: Lapor / Blokir ${seat.displayName}` : seat.displayName
+          }
+          className={`relative rounded-full flex items-center justify-center font-black shadow-lg transition-transform disabled:cursor-default ${
             compact ? 'w-10 h-10 text-xs' : 'w-14 h-14 text-sm'
           } ${
             isActive
               ? 'bg-[#2a3954] ring-2 ring-[#63e6be] scale-105'
               : 'bg-[#2b354a] border-2 border-white/25'
-          }`}
+          } ${onToggleMenu ? 'hover:ring-2 hover:ring-[#74c0fc]/80' : ''}`}
         >
           {isActive && turnDeadline ? (
             <TurnGauge
@@ -1456,7 +1722,7 @@ function SeatOrb({
               PASS
             </span>
           )}
-        </div>
+        </button>
 
         {/* Name & Chips Capsule beneath orb */}
         <div
@@ -1469,6 +1735,7 @@ function SeatOrb({
           </p>
           <p className={`text-[#74c0fc] font-bold tabular-nums ${compact ? 'text-[8px]' : 'text-[10px]'}`}>
             {formatShortChips(seat.chips)}
+            {isBlocked ? ' • Blk' : ''}
           </p>
         </div>
 
@@ -1480,6 +1747,32 @@ function SeatOrb({
           >
             Show ×2
           </button>
+        )}
+
+        {/* Multiplayer Safety Popover: Block / Report human opponent */}
+        {menuOpen && onToggleMenu && (
+          <div
+            role="menu"
+            className={`absolute z-40 glass-panel rounded-2xl p-2 w-36 space-y-1.5 animate-show-reveal ${menuPositionClass}`}
+          >
+            <p className="text-[10px] font-extrabold text-[#a5d8ff] truncate px-1">
+              {seat.displayName}
+            </p>
+            <button
+              type="button"
+              onClick={onBlock}
+              className="w-full min-h-[28px] px-2 rounded-xl bg-white/10 hover:bg-white/18 text-[11px] font-bold text-[#eef3ff] text-left"
+            >
+              {isBlocked ? 'Buka Blokir' : 'Blokir Pemain'}
+            </button>
+            <button
+              type="button"
+              onClick={onReport}
+              className="w-full min-h-[28px] px-2 rounded-xl bg-[#d4447c]/30 hover:bg-[#d4447c]/45 border border-[#ff87a6]/40 text-[11px] font-bold text-[#ffd2df] text-left"
+            >
+              Lapor Pemain
+            </button>
+          </div>
         )}
       </div>
 
@@ -1494,6 +1787,113 @@ function SeatOrb({
           ))}
         </div>
       )}
+    </div>
+  );
+}
+
+function ChipFlightOverlay({
+  result,
+  mySeatIdx,
+  compact,
+}: {
+  result: CapsaRoundResult;
+  mySeatIdx: number;
+  compact: boolean;
+}) {
+  // Seat coordinates in percentage relative to the oval table container
+  // Counter-clockwise: 0=Bottom (me), 1=Right, 2=Top, 3=Left
+  const seatCoords: Record<number, { x: number; y: number }> = {
+    0: { x: 50, y: 94 },
+    1: { x: 94, y: 50 },
+    2: { x: 50, y: 6 },
+    3: { x: 6, y: 50 },
+  };
+
+  const winnerRel = (result.winnerSeat - mySeatIdx + 4) % 4;
+  const target = seatCoords[winnerRel] ?? { x: 50, y: 50 };
+
+  const chips: {
+    id: string;
+    sx: string;
+    sy: string;
+    ex: string;
+    ey: string;
+    delay: number;
+  }[] = [];
+
+  for (const s of result.settlements) {
+    if (s.chipDelta >= 0) continue;
+    const rel = (s.seatIndex - mySeatIdx + 4) % 4;
+    const origin = seatCoords[rel] ?? { x: 50, y: 50 };
+    const count = 5;
+    for (let i = 0; i < count; i++) {
+      const jitterX = (i - 2) * 1.4;
+      const jitterY = ((i % 2) * 2 - 1) * 1.4;
+      chips.push({
+        id: `${s.seatIndex}-${i}`,
+        sx: `${origin.x + jitterX}%`,
+        sy: `${origin.y + jitterY}%`,
+        ex: `${target.x}%`,
+        ey: `${target.y}%`,
+        delay: i * 85,
+      });
+    }
+  }
+
+  return (
+    <div
+      className="pointer-events-none absolute inset-0 z-30 overflow-visible"
+      aria-hidden="true"
+    >
+      {/* Golden poker chips flying from losing seats to the winner seat */}
+      {chips.map((c) => (
+        <img
+          key={c.id}
+          src="/icons/chip-gold.png"
+          alt=""
+          width={512}
+          height={512}
+          className={`animate-chip-fly object-contain drop-shadow-[0_4px_10px_rgba(0,0,0,0.6)] ${
+            compact ? 'w-6 h-6' : 'w-8 h-8'
+          }`}
+          style={
+            {
+              animationDelay: `${c.delay}ms`,
+              '--chip-sx': c.sx,
+              '--chip-sy': c.sy,
+              '--chip-ex': c.ex,
+              '--chip-ey': c.ey,
+            } as CSSProperties
+          }
+        />
+      ))}
+
+      {/* Floating + / - chip settlement numbers over each seat */}
+      {result.settlements.map((s) => {
+        if (s.chipDelta === 0) return null;
+        const rel = (s.seatIndex - mySeatIdx + 4) % 4;
+        const pos = seatCoords[rel] ?? { x: 50, y: 50 };
+        const isWin = s.chipDelta > 0;
+        return (
+          <span
+            key={`delta-${s.seatIndex}`}
+            className={`absolute animate-float-delta font-black tabular-nums rounded-full px-2.5 py-0.5 shadow-lg border whitespace-nowrap ${
+              compact ? 'text-[11px]' : 'text-sm'
+            } ${
+              isWin
+                ? 'bg-[#12382c]/90 border-[#63e6be] text-[#63e6be]'
+                : 'bg-[#3d1726]/90 border-[#ff87a6] text-[#ff87a6]'
+            }`}
+            style={{
+              left: `${pos.x}%`,
+              top: `${pos.y}%`,
+              animationDelay: isWin ? '220ms' : '40ms',
+            }}
+          >
+            {isWin ? `+${s.chipDelta.toLocaleString()}` : s.chipDelta.toLocaleString()}
+          </span>
+        );
+      })}
     </div>
   );
 }
@@ -1659,15 +2059,15 @@ function PreGameCountdownOverlay({
 
 function DealingOverlay() {
   const vectors = [
-    { tx: '0px', ty: '140px', rot: '8deg' },
-    { tx: '190px', ty: '0px', rot: '20deg' },
-    { tx: '0px', ty: '-130px', rot: '-12deg' },
-    { tx: '-190px', ty: '0px', rot: '-20deg' },
+    { tx: '0px', ty: '145px', rot: '8deg' },
+    { tx: '195px', ty: '0px', rot: '20deg' },
+    { tx: '0px', ty: '-135px', rot: '-12deg' },
+    { tx: '-195px', ty: '0px', rot: '-20deg' },
   ];
 
-  const packets = Array.from({ length: 12 }, (_, idx) => {
+  const packets = Array.from({ length: 16 }, (_, idx) => {
     const v = vectors[idx % 4]!;
-    return { id: idx, delay: idx * 55, ...v };
+    return { id: idx, delay: idx * 105, ...v };
   });
 
   return (

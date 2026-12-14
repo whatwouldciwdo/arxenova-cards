@@ -11,6 +11,7 @@
     "dev:server": "npm run dev -w @arxenova/server",
     "dev:web": "npm run dev -w @arxenova/web",
     "build": "npm run build -w @arxenova/engine && npm run build -w @arxenova/server && npm run build -w @arxenova/web",
+    "db:init": "npm run db:init -w @arxenova/server",
     "test": "npm run test -w @arxenova/engine",
     "typecheck": "npm run typecheck -w @arxenova/engine && npm run typecheck -w @arxenova/server && npm run typecheck -w @arxenova/web"
   },
