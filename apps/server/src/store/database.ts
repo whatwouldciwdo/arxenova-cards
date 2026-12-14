@@ -4,6 +4,7 @@ import path from 'node:path';
 import { Client, Pool } from 'pg';
 import {
   calculateCapsaRoundXp,
+  calculateHoldemHandXp,
   FriendEntry,
   FriendshipStatus,
   getLevelProgress,
@@ -92,6 +93,13 @@ const DEFAULT_STATS: UserProfile['stats'] = {
     botWon: 0,
     biggestWin: 0,
   },
+  holdem: {
+    multiplayerPlayed: 0,
+    multiplayerWon: 0,
+    botPlayed: 0,
+    botWon: 0,
+    biggestWin: 0,
+  },
 };
 
 function normalizeUser(raw: Partial<StoredUser> & { id: string }): StoredUser {
@@ -105,6 +113,13 @@ function normalizeUser(raw: Partial<StoredUser> & { id: string }): StoredUser {
       botPlayed: Number(raw.stats?.capsa?.botPlayed ?? 0),
       botWon: Number(raw.stats?.capsa?.botWon ?? 0),
       biggestWin: Number(raw.stats?.capsa?.biggestWin ?? 0),
+    },
+    holdem: {
+      multiplayerPlayed: Number(raw.stats?.holdem?.multiplayerPlayed ?? 0),
+      multiplayerWon: Number(raw.stats?.holdem?.multiplayerWon ?? 0),
+      botPlayed: Number(raw.stats?.holdem?.botPlayed ?? 0),
+      botWon: Number(raw.stats?.holdem?.botWon ?? 0),
+      biggestWin: Number(raw.stats?.holdem?.biggestWin ?? 0),
     },
   };
   let xp = Number.isFinite(Number(raw.xp)) ? Math.max(0, Math.floor(Number(raw.xp))) : 0;
@@ -825,6 +840,75 @@ export class Database {
         balanceAfter: saved.chips,
         reason: opts.chipDelta > 0 ? 'round_win' : 'round_loss',
         note: opts.isMultiplayer ? 'Capsa Banting Multiplayer' : 'Capsa Banting vs Bot',
+      });
+    }
+    return {
+      user: saved,
+      xpEarned,
+      leveledUp: saved.level > previousLevel,
+      previousLevel,
+    };
+  }
+
+  async recordHoldemHand(
+    userId: string,
+    opts: {
+      isMultiplayer: boolean;
+      won: boolean;
+      reachedShowdown?: boolean;
+      chipDelta: number;
+    },
+  ): Promise<{ user: StoredUser; xpEarned: number; leveledUp: boolean; previousLevel: number } | null> {
+    const user = await this.getUserById(userId);
+    if (!user) return null;
+
+    const previousLevel = user.level;
+    const cleanDelta = Math.trunc(opts.chipDelta);
+    user.chips = Math.max(0, user.chips + cleanDelta);
+    if (!user.stats.holdem) {
+      user.stats.holdem = {
+        multiplayerPlayed: 0,
+        multiplayerWon: 0,
+        botPlayed: 0,
+        botWon: 0,
+        biggestWin: 0,
+      };
+    }
+
+    if (opts.isMultiplayer) {
+      user.stats.holdem.multiplayerPlayed += 1;
+      if (opts.won) user.stats.holdem.multiplayerWon += 1;
+    } else {
+      user.stats.holdem.botPlayed += 1;
+      if (opts.won) user.stats.holdem.botWon += 1;
+    }
+    if (cleanDelta > user.stats.holdem.biggestWin) {
+      user.stats.holdem.biggestWin = cleanDelta;
+    }
+
+    const xpEarned = calculateHoldemHandXp({
+      isMultiplayer: opts.isMultiplayer,
+      won: opts.won,
+      reachedShowdown: opts.reachedShowdown,
+    });
+    user.xp = Math.max(0, user.xp + xpEarned);
+    user.level = Math.max(user.level, getLevelProgress(user.xp).level);
+
+    const saved = await this.saveUser(user);
+    await this.logMatchRecord({
+      userId: saved.id,
+      gameType: 'holdem',
+      isMultiplayer: opts.isMultiplayer,
+      won: opts.won,
+      chipDelta: cleanDelta,
+    });
+    if (cleanDelta !== 0) {
+      await this.logTransaction({
+        userId: saved.id,
+        delta: cleanDelta,
+        balanceAfter: saved.chips,
+        reason: cleanDelta > 0 ? 'round_win' : 'round_loss',
+        note: opts.isMultiplayer ? "Texas Hold'em Multiplayer" : "Texas Hold'em vs Bot",
       });
     }
     return {
@@ -1556,11 +1640,12 @@ export class Database {
 
   /**
    * Leaderboard strictly includes multiplayer games only (excludes vs Bot).
-   * Supports Daily (last 24h), Weekly (last 7 days), and All-Time.
+   * Supports Daily (last 24h), Weekly (last 7 days), and All-Time, filtered by game ('all' | 'capsa' | 'holdem').
    */
   async getMultiplayerLeaderboard(
     limit = 20,
     period: LeaderboardPeriod = 'all',
+    game: 'all' | 'capsa' | 'holdem' = 'all',
   ): Promise<LeaderboardEntry[]> {
     const safeLimit = Math.min(100, Math.max(1, limit));
 
@@ -1573,6 +1658,7 @@ export class Database {
         const agg = new Map<string, { wins: number; played: number; netChips: number }>();
         for (const rec of this.data.matchRecords) {
           if (!rec.isMultiplayer) continue;
+          if (game !== 'all' && rec.gameType !== game) continue;
           if (new Date(rec.playedAt).getTime() < sinceMs) continue;
           const prev = agg.get(rec.userId) ?? { wins: 0, played: 0, netChips: 0 };
           prev.played += 1;
@@ -1611,6 +1697,8 @@ export class Database {
         }));
       }
 
+      const gameFilterSql = game === 'all' ? '' : 'AND m.game_type = $3';
+      const queryParams = game === 'all' ? [sinceIso, safeLimit] : [sinceIso, safeLimit, game];
       const res = await this.pool.query(
         `SELECT u.id, u.username, u.display_name, u.avatar, u.chips,
                 COUNT(*)::int AS mp_played,
@@ -1620,10 +1708,11 @@ export class Database {
          JOIN users u ON u.id = m.user_id
          WHERE m.is_multiplayer = true
            AND m.played_at >= $1::timestamptz
+           ${gameFilterSql}
          GROUP BY u.id, u.username, u.display_name, u.avatar, u.chips
          ORDER BY mp_won DESC, net_chips DESC, u.chips DESC
          LIMIT $2`,
-        [sinceIso, safeLimit],
+        queryParams,
       );
 
       return res.rows.map((r, idx) => {
@@ -1645,38 +1734,57 @@ export class Database {
     }
 
     if (!this.pool) {
-      const eligible = Object.values(this.data.users).filter(
-        (u) => u.stats.capsa.multiplayerPlayed > 0,
-      );
+      const getGameCounts = (u: StoredUser) => {
+        const cW = u.stats.capsa.multiplayerWon;
+        const cP = u.stats.capsa.multiplayerPlayed;
+        const hW = u.stats.holdem?.multiplayerWon ?? 0;
+        const hP = u.stats.holdem?.multiplayerPlayed ?? 0;
+        if (game === 'capsa') return { wins: cW, played: cP };
+        if (game === 'holdem') return { wins: hW, played: hP };
+        return { wins: cW + hW, played: cP + hP };
+      };
+
+      const eligible = Object.values(this.data.users)
+        .map((u) => ({ u, ...getGameCounts(u) }))
+        .filter((x) => x.played > 0);
 
       eligible.sort((a, b) => {
-        if (b.stats.capsa.multiplayerWon !== a.stats.capsa.multiplayerWon) {
-          return b.stats.capsa.multiplayerWon - a.stats.capsa.multiplayerWon;
-        }
-        return b.chips - a.chips;
+        if (b.wins !== a.wins) return b.wins - a.wins;
+        return b.u.chips - a.u.chips;
       });
 
-      return eligible.slice(0, safeLimit).map((u, idx) => ({
+      return eligible.slice(0, safeLimit).map((x, idx) => ({
         rank: idx + 1,
-        userId: u.id,
-        username: u.username,
-        displayName: u.displayName,
-        avatar: u.avatar,
-        wins: u.stats.capsa.multiplayerWon,
-        played: u.stats.capsa.multiplayerPlayed,
-        winRate: Math.round(
-          (u.stats.capsa.multiplayerWon / Math.max(1, u.stats.capsa.multiplayerPlayed)) * 100,
-        ),
-        chips: u.chips,
+        userId: x.u.id,
+        username: x.u.username,
+        displayName: x.u.displayName,
+        avatar: x.u.avatar,
+        wins: x.wins,
+        played: x.played,
+        winRate: Math.round((x.wins / Math.max(1, x.played)) * 100),
+        chips: x.u.chips,
       }));
     }
 
+    const wonExpr =
+      game === 'capsa'
+        ? `COALESCE((stats->'capsa'->>'multiplayerWon')::int, 0)`
+        : game === 'holdem'
+          ? `COALESCE((stats->'holdem'->>'multiplayerWon')::int, 0)`
+          : `(COALESCE((stats->'capsa'->>'multiplayerWon')::int, 0) + COALESCE((stats->'holdem'->>'multiplayerWon')::int, 0))`;
+    const playedExpr =
+      game === 'capsa'
+        ? `COALESCE((stats->'capsa'->>'multiplayerPlayed')::int, 0)`
+        : game === 'holdem'
+          ? `COALESCE((stats->'holdem'->>'multiplayerPlayed')::int, 0)`
+          : `(COALESCE((stats->'capsa'->>'multiplayerPlayed')::int, 0) + COALESCE((stats->'holdem'->>'multiplayerPlayed')::int, 0))`;
+
     const res = await this.pool.query(
       `SELECT id, username, display_name, avatar, chips,
-              COALESCE((stats->'capsa'->>'multiplayerWon')::int, 0) AS mp_won,
-              COALESCE((stats->'capsa'->>'multiplayerPlayed')::int, 0) AS mp_played
+              ${wonExpr} AS mp_won,
+              ${playedExpr} AS mp_played
        FROM users
-       WHERE COALESCE((stats->'capsa'->>'multiplayerPlayed')::int, 0) > 0
+       WHERE ${playedExpr} > 0
        ORDER BY mp_won DESC, chips DESC
        LIMIT $1`,
       [safeLimit],

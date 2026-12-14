@@ -20,7 +20,25 @@ import { InstallPwaButton } from './InstallPwaButton';
 import { PlayerProfileModal, PlayerProfileTarget } from './PlayerProfileModal';
 import { ProfileModal } from './ProfileModal';
 
-type LobbyView = 'hub' | 'rooms' | 'bot' | 'private' | 'public' | 'leaderboard';
+type LobbyView = 'hub' | 'rooms' | 'holdem' | 'bot' | 'private' | 'public' | 'leaderboard';
+
+interface HoldemBlindTier {
+  smallBlind: number;
+  bigBlind: number;
+  label: string;
+  maxSeats: 6 | 9;
+  tier: 'emerald' | 'sapphire' | 'crimson';
+}
+
+const HOLDEM_BLINDS: HoldemBlindTier[] = [
+  { smallBlind: 50, bigBlind: 100, label: '50 / 100', maxSeats: 6, tier: 'emerald' },
+  { smallBlind: 250, bigBlind: 500, label: '250 / 500', maxSeats: 6, tier: 'emerald' },
+  { smallBlind: 500, bigBlind: 1_000, label: '500 / 1K', maxSeats: 9, tier: 'emerald' },
+  { smallBlind: 1_000, bigBlind: 2_000, label: '1K / 2K', maxSeats: 6, tier: 'sapphire' },
+  { smallBlind: 2_500, bigBlind: 5_000, label: '2.5K / 5K', maxSeats: 9, tier: 'sapphire' },
+  { smallBlind: 5_000, bigBlind: 10_000, label: '5K / 10K', maxSeats: 6, tier: 'crimson' },
+  { smallBlind: 25_000, bigBlind: 50_000, label: '25K / 50K', maxSeats: 9, tier: 'crimson' },
+];
 
 interface StakeChipTier {
   stake: number;
@@ -52,8 +70,10 @@ export function LobbyScreen() {
     socketConnected,
     friends,
     createRoom,
+    createHoldemRoom,
     joinRoom,
     quickMatch,
+    quickMatchHoldem,
     logout,
     refreshUser,
     showToast,
@@ -66,12 +86,23 @@ export function LobbyScreen() {
 
   const [view, setView] = useState<LobbyView>(() => {
     const sc = new URLSearchParams(window.location.search).get('shortcut');
-    if (sc === 'rooms' || sc === 'bot' || sc === 'private' || sc === 'public' || sc === 'leaderboard') {
+    if (
+      sc === 'rooms' ||
+      sc === 'holdem' ||
+      sc === 'bot' ||
+      sc === 'private' ||
+      sc === 'public' ||
+      sc === 'leaderboard'
+    ) {
       return sc;
     }
     return 'hub';
   });
   const [chipPlayTarget, setChipPlayTarget] = useState<'online' | 'bot'>('online');
+  const [holdemPlayTarget, setHoldemPlayTarget] = useState<'online' | 'bot'>('online');
+  const [privateGameType, setPrivateGameType] = useState<'capsa' | 'holdem'>('capsa');
+  const [holdemPrivateBB, setHoldemPrivateBB] = useState(1_000);
+  const [holdemPrivateSeats, setHoldemPrivateSeats] = useState<6 | 9>(6);
   const [botDifficulty, setBotDifficulty] = useState<BotDifficulty>('medium');
   const [baseStake, setBaseStake] = useState(1_000);
   const [instantWinEnabled, setInstantWinEnabled] = useState(true);
@@ -80,6 +111,7 @@ export function LobbyScreen() {
   const [publicRooms, setPublicRooms] = useState<RoomSummary[]>([]);
   const [leaderboard, setLeaderboard] = useState<LeaderboardEntry[]>([]);
   const [leaderboardPeriod, setLeaderboardPeriod] = useState<LeaderboardPeriod>('all');
+  const [leaderboardGame, setLeaderboardGame] = useState<'all' | 'capsa' | 'holdem'>('all');
   const [loadingList, setLoadingList] = useState(false);
   const [actionBusy, setActionBusy] = useState(false);
   const [showRulesModal, setShowRulesModal] = useState(false);
@@ -116,17 +148,20 @@ export function LobbyScreen() {
     }
   }, []);
 
-  const fetchLeaderboard = useCallback(async (period: LeaderboardPeriod) => {
-    setLoadingList(true);
-    try {
-      const { leaderboard: rows } = await api.getLeaderboard(period);
-      setLeaderboard(rows);
-    } catch {
-      // handled silently
-    } finally {
-      setLoadingList(false);
-    }
-  }, []);
+  const fetchLeaderboard = useCallback(
+    async (period: LeaderboardPeriod, game: 'all' | 'capsa' | 'holdem') => {
+      setLoadingList(true);
+      try {
+        const { leaderboard: rows } = await api.getLeaderboard(period, game);
+        setLeaderboard(rows);
+      } catch {
+        // handled silently
+      } finally {
+        setLoadingList(false);
+      }
+    },
+    [],
+  );
 
   const fetchSidebarPlayers = useCallback(
     async (q: string) => {
@@ -145,12 +180,12 @@ export function LobbyScreen() {
   );
 
   useEffect(() => {
-    if (view === 'public' || view === 'rooms') void fetchPublicRooms();
-    if (view === 'leaderboard') void fetchLeaderboard(leaderboardPeriod);
-  }, [view, leaderboardPeriod, fetchPublicRooms, fetchLeaderboard]);
+    if (view === 'public' || view === 'rooms' || view === 'holdem') void fetchPublicRooms();
+    if (view === 'leaderboard') void fetchLeaderboard(leaderboardPeriod, leaderboardGame);
+  }, [view, leaderboardPeriod, leaderboardGame, fetchPublicRooms, fetchLeaderboard]);
 
   useEffect(() => {
-    if (view !== 'rooms' || sidebarTab !== 'players') return;
+    if ((view !== 'rooms' && view !== 'holdem') || sidebarTab !== 'players') return;
     const timer = setTimeout(() => {
       void fetchSidebarPlayers(sidebarQuery);
     }, 220);
@@ -209,15 +244,59 @@ export function LobbyScreen() {
     }
   }
 
+  async function handleHoldemBlindSelect(tier: HoldemBlindTier) {
+    if (actionBusy || !socketConnected) return;
+    setActionBusy(true);
+    try {
+      if (holdemPlayTarget === 'online') {
+        await quickMatchHoldem({
+          smallBlind: tier.smallBlind,
+          bigBlind: tier.bigBlind,
+          maxSeats: tier.maxSeats,
+        });
+      } else {
+        await createHoldemRoom({
+          mode: 'bot',
+          botDifficulty,
+          botCount: tier.maxSeats - 1,
+          holdemConfig: {
+            smallBlind: tier.smallBlind,
+            bigBlind: tier.bigBlind,
+            minBuyIn: tier.bigBlind * 20,
+            maxBuyIn: tier.bigBlind * 100,
+            maxSeats: tier.maxSeats,
+          },
+        });
+      }
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Failed to join Poker table.');
+    } finally {
+      setActionBusy(false);
+    }
+  }
+
   async function handleCreatePrivate() {
     setActionBusy(true);
     try {
-      await createRoom({
-        mode: 'private',
-        config: { baseStake, instantWinEnabled, jokerEnabled },
-      });
+      if (privateGameType === 'holdem') {
+        await createHoldemRoom({
+          mode: 'private',
+          holdemConfig: {
+            smallBlind: Math.floor(holdemPrivateBB / 2),
+            bigBlind: holdemPrivateBB,
+            minBuyIn: holdemPrivateBB * 20,
+            maxBuyIn: holdemPrivateBB * 100,
+            maxSeats: holdemPrivateSeats,
+          },
+        });
+      } else {
+        await createRoom({
+          mode: 'private',
+          config: { baseStake, instantWinEnabled, jokerEnabled },
+        });
+      }
     } catch (err) {
-      showToast(err instanceof Error ? err.message : 'Gagal membuat room privat.');
+      showToast(err instanceof Error ? err.message : 'Failed to create private room.');
     } finally {
       setActionBusy(false);
     }
@@ -514,8 +593,8 @@ export function LobbyScreen() {
 
       {/* Main Zero-Scroll Sculpted Canvas */}
       <main className="flex-1 min-h-0 relative safe-area-x flex flex-col justify-center items-center overflow-hidden">
-        {/* Back Circular Sculpted Button inside sub-views (except split-panel Rooms which has its own header Back) */}
-        {view !== 'hub' && view !== 'rooms' && (
+        {/* Back Circular Sculpted Button inside sub-views (except split-panel Rooms/Holdem which have their own header Back) */}
+        {view !== 'hub' && view !== 'rooms' && view !== 'holdem' && (
           <button
             type="button"
             onClick={() => setView('hub')}
@@ -604,17 +683,11 @@ export function LobbyScreen() {
               <HubMedallion
                 compact={compact}
                 label="HOLD'EM"
-                sub={t.comingSoon}
-                ringColor="border-[#ff87a6]/75"
-                badge={lang === 'id' ? 'Segera' : 'Soon'}
+                sub="6-Max / 9-Max"
+                ringColor="border-[#ff87a6]/85"
+                badge="LIVE"
                 iconSrc="/icons/holdem.png"
-                onClick={() =>
-                  showToast(
-                    lang === 'id'
-                      ? "Texas Hold'em Poker akan hadir di fase berikutnya!"
-                      : "Texas Hold'em Poker is coming in the next phase!",
-                  )
-                }
+                onClick={() => setView('holdem')}
               />
             </div>
 
@@ -774,7 +847,10 @@ export function LobbyScreen() {
 
                   <button
                     type="button"
-                    onClick={() => setView('private')}
+                    onClick={() => {
+                      setPrivateGameType('capsa');
+                      setView('private');
+                    }}
                     className={`rounded-xl bg-white/10 hover:bg-white/18 border border-white/12 font-bold text-[#dbe6ff] transition-colors ${
                       compact ? 'px-2 py-1 text-[10px]' : 'px-3 py-1.5 text-xs'
                     }`}
@@ -825,7 +901,9 @@ export function LobbyScreen() {
               {/* Scrollable Room Rows */}
               <div className="flex-1 min-h-0 overflow-y-auto no-scrollbar divide-y divide-white/8">
                 {STAKE_CHIPS.map((chip, idx) => {
-                  const matchingRooms = publicRooms.filter((r) => r.baseStake === chip.stake);
+                  const matchingRooms = publicRooms.filter(
+                    (r) => r.gameType === 'capsa' && r.baseStake === chip.stake,
+                  );
                   const tablesCount = matchingRooms.length;
                   const playersCount = matchingRooms.reduce((sum, r) => sum + r.playerCount, 0);
                   const minChips = getMinChipsForStake(chip.stake);
@@ -998,9 +1076,9 @@ export function LobbyScreen() {
                     <ellipse cx="12" cy="8" rx="9" ry="4" />
                     <path d="M11 12h2v7h-2zM7 19h10v2H7z" />
                   </svg>
-                  {publicRooms.length > 0 && (
+                  {publicRooms.filter((r) => r.gameType === 'capsa').length > 0 && (
                     <span className="min-w-[16px] h-4 px-1 rounded-full bg-[#63e6be] text-[#0f2033] text-[9px] font-black flex items-center justify-center">
-                      {publicRooms.length}
+                      {publicRooms.filter((r) => r.gameType === 'capsa').length}
                     </span>
                   )}
                 </button>
@@ -1178,7 +1256,7 @@ export function LobbyScreen() {
                   <div className="flex-1 min-h-0 overflow-y-auto no-scrollbar divide-y divide-white/8">
                     {loadingList ? (
                       <p className="text-[11px] text-white/55 text-center py-6">Memuat meja...</p>
-                    ) : publicRooms.length === 0 ? (
+                    ) : publicRooms.filter((r) => r.gameType === 'capsa').length === 0 ? (
                       <div className="p-4 text-center space-y-1.5">
                         <p className="text-xs font-bold text-white/85">
                           {lang === 'id' ? 'Belum ada meja terbuka' : 'No open tables'}
@@ -1190,7 +1268,9 @@ export function LobbyScreen() {
                         </p>
                       </div>
                     ) : (
-                      publicRooms.map((room) => (
+                      publicRooms
+                        .filter((r) => r.gameType === 'capsa')
+                        .map((room) => (
                         <div
                           key={room.roomId}
                           className={`flex items-center justify-between gap-2 hover:bg-white/[0.04] ${
@@ -1235,6 +1315,382 @@ export function LobbyScreen() {
                       className="ref-cta-btn rounded-xl px-3 h-8 text-[10px] font-extrabold text-white disabled:opacity-40 shrink-0"
                     >
                       {lang === 'id' ? 'MASUK' : 'JOIN'}
+                    </button>
+                  </div>
+                </div>
+              )}
+            </aside>
+          </div>
+        )}
+
+        {/* VIEW 2B: TEXAS HOLD'EM POKER ROOMS (Split-Panel matching Reference Poker Rooms!) */}
+        {view === 'holdem' && (
+          <div
+            className={`ref-glass-card w-full max-w-5xl rounded-3xl flex overflow-hidden ${
+              compact ? 'h-[92%]' : 'h-[86%] max-h-[580px]'
+            }`}
+          >
+            {/* LEFT PANEL: Poker Rooms Blinds Table */}
+            <div className="flex-1 min-w-0 flex flex-col">
+              <div
+                className={`flex items-center justify-between gap-2 border-b border-white/10 shrink-0 ${
+                  compact ? 'px-3 py-2' : 'px-5 py-3.5'
+                }`}
+              >
+                <div className="flex items-center gap-2.5 min-w-0">
+                  <div
+                    className={`relative flex items-center justify-center shrink-0 ${
+                      compact ? 'w-8 h-8' : 'w-11 h-11'
+                    }`}
+                  >
+                    <svg
+                      viewBox="0 0 80 80"
+                      className="absolute inset-0 w-full h-full text-white/70"
+                      fill="none"
+                      aria-hidden="true"
+                    >
+                      <circle
+                        cx="40"
+                        cy="40"
+                        r="34"
+                        stroke="currentColor"
+                        strokeWidth="2.4"
+                        strokeDasharray="48 12 28 14 42 12"
+                        strokeLinecap="round"
+                      />
+                    </svg>
+                    <img
+                      src="/icons/holdem.png"
+                      alt=""
+                      width={512}
+                      height={512}
+                      className={`object-contain drop-shadow ${compact ? 'w-5 h-5' : 'w-7 h-7'}`}
+                    />
+                  </div>
+                  <h2
+                    className={`font-light tracking-wide text-white/95 truncate ${
+                      compact ? 'text-sm' : 'text-xl'
+                    }`}
+                  >
+                    Poker Rooms
+                  </h2>
+                </div>
+
+                <div className="flex items-center gap-1.5 shrink-0">
+                  <div className="inline-flex items-center rounded-xl bg-[#27334a]/70 border border-white/12 p-0.5">
+                    <button
+                      type="button"
+                      onClick={() => setHoldemPlayTarget('online')}
+                      className={`rounded-lg font-bold transition-all ${
+                        compact ? 'px-2 py-1 text-[10px]' : 'px-3 py-1 text-xs'
+                      } ${
+                        holdemPlayTarget === 'online'
+                          ? 'bg-white/18 text-white shadow-sm'
+                          : 'text-white/60 hover:text-white'
+                      }`}
+                    >
+                      Online
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setHoldemPlayTarget('bot')}
+                      className={`rounded-lg font-bold transition-all ${
+                        compact ? 'px-2 py-1 text-[10px]' : 'px-3 py-1 text-xs'
+                      } ${
+                        holdemPlayTarget === 'bot'
+                          ? 'bg-white/18 text-white shadow-sm'
+                          : 'text-white/60 hover:text-white'
+                      }`}
+                    >
+                      vs Bot
+                    </button>
+                  </div>
+
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setPrivateGameType('holdem');
+                      setView('private');
+                    }}
+                    className={`rounded-xl bg-white/10 hover:bg-white/18 border border-white/12 font-bold text-[#dbe6ff] transition-colors ${
+                      compact ? 'px-2 py-1 text-[10px]' : 'px-3 py-1.5 text-xs'
+                    }`}
+                  >
+                    {lang === 'id' ? 'Privat' : 'Private'}
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => {
+                      void fetchPublicRooms();
+                      if (sidebarTab === 'players') void fetchSidebarPlayers(sidebarQuery);
+                    }}
+                    title="Refresh"
+                    className={`rounded-xl bg-white/10 hover:bg-white/18 border border-white/12 font-bold text-[#dbe6ff] ${
+                      compact ? 'px-2 py-1 text-[10px]' : 'px-2.5 py-1.5 text-xs'
+                    }`}
+                  >
+                    ↻
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => setView('hub')}
+                    className={`rounded-xl bg-white/10 hover:bg-white/18 border border-white/12 font-bold text-white ${
+                      compact ? 'px-2 py-1 text-[10px]' : 'px-3 py-1.5 text-xs'
+                    }`}
+                  >
+                    ↩ Back
+                  </button>
+                </div>
+              </div>
+
+              {/* Column Headers (Blinds | Buy-In | Type | Tables | Players | Action) */}
+              <div
+                className={`grid grid-cols-[1.15fr_1fr_0.85fr_0.7fr_0.7fr_auto] items-center gap-2 border-b border-white/10 uppercase tracking-wider text-white/50 font-semibold shrink-0 ${
+                  compact ? 'px-3 py-1.5 text-[9px]' : 'px-5 py-2.5 text-[10px]'
+                }`}
+              >
+                <span>Blinds</span>
+                <span>Buy-In</span>
+                <span>Type</span>
+                <span>Tables</span>
+                <span>Players</span>
+                <span className="text-right pr-2">Action</span>
+              </div>
+
+              <div className="flex-1 min-h-0 overflow-y-auto no-scrollbar divide-y divide-white/8">
+                {HOLDEM_BLINDS.map((tier) => {
+                  const holdemRooms = publicRooms.filter(
+                    (r) => r.gameType === 'holdem' && r.bigBlind === tier.bigBlind,
+                  );
+                  const tablesCount = holdemRooms.length;
+                  const playersCount = holdemRooms.reduce((sum, r) => sum + r.playerCount, 0);
+                  const minBuyIn = tier.bigBlind * 20;
+                  const canAfford = user.chips >= minBuyIn;
+                  const minLabel =
+                    minBuyIn >= 1_000_000
+                      ? `${minBuyIn / 1_000_000}M`
+                      : `${Math.round(minBuyIn / 1_000)}K`;
+
+                  return (
+                    <div
+                      key={`${tier.smallBlind}-${tier.bigBlind}`}
+                      className={`grid grid-cols-[1.15fr_1fr_0.85fr_0.7fr_0.7fr_auto] items-center gap-2 hover:bg-white/[0.04] transition-colors ${
+                        compact ? 'px-3 py-2 text-xs' : 'px-5 py-3 text-sm'
+                      }`}
+                    >
+                      <div className="flex items-center gap-1.5 font-semibold text-white/95 tabular-nums min-w-0">
+                        <span
+                          className={`w-2 h-2 rounded-full shrink-0 ${
+                            tier.tier === 'emerald'
+                              ? 'bg-[#63e6be]'
+                              : tier.tier === 'sapphire'
+                                ? 'bg-[#5bb8f6]'
+                                : 'bg-[#f3709c]'
+                          }`}
+                        />
+                        <span className="truncate">{tier.label}</span>
+                      </div>
+
+                      <span
+                        className={`font-medium tabular-nums truncate ${
+                          canAfford ? 'text-white/80' : 'text-[#ff87a6]/85'
+                        }`}
+                      >
+                        {minLabel}
+                      </span>
+
+                      <span
+                        className={`font-semibold truncate ${
+                          tier.maxSeats === 9 ? 'text-[#f38eb0]' : 'text-[#74c0fc]'
+                        }`}
+                      >
+                        {tier.maxSeats}-Max
+                      </span>
+
+                      <span className="inline-flex items-center gap-1.5 text-white/80 tabular-nums">
+                        <span>{holdemPlayTarget === 'bot' ? '∞' : tablesCount}</span>
+                      </span>
+
+                      <span className="inline-flex items-center gap-1.5 text-white/80 tabular-nums">
+                        <span>{holdemPlayTarget === 'bot' ? tier.maxSeats - 1 : playersCount}</span>
+                      </span>
+
+                      <button
+                        type="button"
+                        data-sfx="enter_game"
+                        disabled={actionBusy || !socketConnected || !canAfford}
+                        title={
+                          canAfford
+                            ? `Join ${tier.label} No-Limit Hold'em`
+                            : `Requires at least ${minBuyIn.toLocaleString()} chips`
+                        }
+                        onClick={() => void handleHoldemBlindSelect(tier)}
+                        className={`ref-cta-btn-sm rounded-lg font-extrabold uppercase tracking-wider disabled:opacity-35 shrink-0 ${
+                          compact ? 'px-3 py-1 text-[10px]' : 'px-4 py-1.5 text-[11px]'
+                        }`}
+                      >
+                        JOIN
+                      </button>
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+
+            {/* RIGHT SIDEBAR: Players Search & Active Poker Tables */}
+            <aside
+              className={`bg-[#263147]/65 border-l border-white/10 flex flex-col shrink-0 ${
+                compact ? 'w-[37%] min-w-[200px]' : 'w-[33%] min-w-[260px] max-w-[330px]'
+              }`}
+            >
+              <div className="grid grid-cols-2 border-b border-white/10 shrink-0">
+                <button
+                  type="button"
+                  onClick={() => setSidebarTab('players')}
+                  className={`py-3 text-xs font-bold transition-colors ${
+                    sidebarTab === 'players'
+                      ? 'text-white border-b-2 border-[#5bb8f6] bg-white/[0.03]'
+                      : 'text-white/45 hover:text-white/80'
+                  }`}
+                >
+                  Players
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setSidebarTab('tables');
+                    void fetchPublicRooms();
+                  }}
+                  className={`py-3 text-xs font-bold transition-colors ${
+                    sidebarTab === 'tables'
+                      ? 'text-white border-b-2 border-[#5bb8f6] bg-white/[0.03]'
+                      : 'text-white/45 hover:text-white/80'
+                  }`}
+                >
+                  Live ({publicRooms.filter((r) => r.gameType === 'holdem').length})
+                </button>
+              </div>
+
+              {sidebarTab === 'players' ? (
+                <div className="flex-1 min-h-0 flex flex-col overflow-hidden">
+                  <div className="p-2 border-b border-white/10 shrink-0">
+                    <div className="relative">
+                      <span className="pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2 text-[#63e6be] font-black text-[11px]">
+                        @
+                      </span>
+                      <input
+                        type="text"
+                        value={sidebarQuery}
+                        onChange={(e) => setSidebarQuery(e.target.value)}
+                        placeholder="Search username..."
+                        className="w-full ref-input-filled rounded-xl pl-6 pr-2.5 h-8 text-xs"
+                      />
+                    </div>
+                  </div>
+                  <div className="flex-1 min-h-0 overflow-y-auto no-scrollbar divide-y divide-white/8">
+                    {sidebarPlayers.map((p) => (
+                      <div key={p.id} className="px-3 py-2 flex items-center justify-between gap-2">
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setViewedPlayer({
+                              playerId: p.id,
+                              displayName: p.displayName,
+                              username: p.username,
+                              avatar: p.avatar,
+                              chips: p.chips,
+                            })
+                          }
+                          className="min-w-0 text-left"
+                        >
+                          <p className="text-xs font-bold text-white truncate">{p.displayName}</p>
+                          <p className="text-[9px] text-[#63e6be] truncate">@{p.username}</p>
+                        </button>
+                        {p.friendshipStatus === 'friends' && p.currentRoom?.canJoin ? (
+                          <button
+                            type="button"
+                            data-sfx="enter_game"
+                            onClick={() =>
+                              void joinRoom({ roomId: p.currentRoom!.roomId }).catch((err) =>
+                                showToast(err instanceof Error ? err.message : 'Failed to join.'),
+                              )
+                            }
+                            className="ref-cta-btn-sm rounded-lg px-2.5 h-6 text-[9px] font-extrabold uppercase"
+                          >
+                            {p.currentRoom.status === 'playing' ? 'Wait' : 'Join'}
+                          </button>
+                        ) : p.friendshipStatus === 'none' ? (
+                          <button
+                            type="button"
+                            onClick={() => void handleQuickAddPlayer(p)}
+                            className="w-7 h-6 rounded-lg bg-[#63e6be]/20 border border-[#63e6be]/60 text-[#63e6be] font-black text-xs"
+                          >
+                            +
+                          </button>
+                        ) : (
+                          <span className="text-[10px] text-[#63e6be] font-bold">✓</span>
+                        )}
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              ) : (
+                <div className="flex-1 min-h-0 flex flex-col overflow-hidden">
+                  <div className="flex-1 min-h-0 overflow-y-auto no-scrollbar divide-y divide-white/8">
+                    {publicRooms.filter((r) => r.gameType === 'holdem').length === 0 ? (
+                      <p className="text-[11px] text-white/55 text-center py-6 px-3">
+                        No open Poker tables yet. Tap JOIN on the left to open one!
+                      </p>
+                    ) : (
+                      publicRooms
+                        .filter((r) => r.gameType === 'holdem')
+                        .map((room) => (
+                          <div
+                            key={room.roomId}
+                            className="px-3 py-2 flex items-center justify-between gap-2"
+                          >
+                            <div className="min-w-0">
+                              <p className="text-xs font-bold text-white truncate">{room.name}</p>
+                              <p className="text-[10px] text-[#74c0fc]">
+                                {room.playerCount}/{room.maxPlayers} • Min{' '}
+                                {(room.minBuyIn ?? room.baseStake * 20).toLocaleString()}
+                              </p>
+                            </div>
+                            <button
+                              type="button"
+                              data-sfx="enter_game"
+                              onClick={() =>
+                                void joinRoom({ roomId: room.roomId }).catch((err) =>
+                                  showToast(err instanceof Error ? err.message : 'Failed to join.'),
+                                )
+                              }
+                              className="ref-cta-btn-sm rounded-lg px-2.5 py-1 text-[10px] font-extrabold uppercase shrink-0"
+                            >
+                              {room.status === 'playing' ? 'Wait' : 'Join'}
+                            </button>
+                          </div>
+                        ))
+                    )}
+                  </div>
+                  <div className="border-t border-white/10 p-2.5 bg-black/15 shrink-0 flex gap-1.5">
+                    <input
+                      type="text"
+                      maxLength={8}
+                      value={inviteInput}
+                      onChange={(e) => setInviteInput(e.target.value.toUpperCase())}
+                      placeholder="Invite Code..."
+                      className="flex-1 min-w-0 ref-input-outline rounded-xl px-2.5 h-8 text-[11px] font-mono uppercase tracking-wider"
+                    />
+                    <button
+                      type="button"
+                      data-sfx="enter_game"
+                      disabled={actionBusy || !inviteInput.trim() || !socketConnected}
+                      onClick={handleJoinCode}
+                      className="ref-cta-btn-sm rounded-xl px-3 h-8 text-[10px] font-extrabold shrink-0"
+                    >
+                      JOIN
                     </button>
                   </div>
                 </div>
@@ -1371,44 +1827,98 @@ export function LobbyScreen() {
               }`}
             >
               <div className="space-y-1.5">
-                <div className="flex items-center gap-2">
-                  <img
-                    src="/icons/private-room.png"
-                    alt=""
-                    width={512}
-                    height={512}
-                    className={compact ? 'w-6 h-6 object-contain' : 'w-8 h-8 object-contain'}
-                  />
-                  <h2 className={`font-black text-white ${compact ? 'text-sm' : 'text-lg'}`}>
-                    {lang === 'id' ? 'Buat Room Privat' : 'Create Private Room'}
-                  </h2>
+                <div className="flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-2">
+                    <img
+                      src="/icons/private-room.png"
+                      alt=""
+                      width={512}
+                      height={512}
+                      className={compact ? 'w-6 h-6 object-contain' : 'w-8 h-8 object-contain'}
+                    />
+                    <h2 className={`font-black text-white ${compact ? 'text-sm' : 'text-lg'}`}>
+                      {lang === 'id' ? 'Buat Room Privat' : 'Create Private Room'}
+                    </h2>
+                  </div>
+                  <div className="inline-flex rounded-full bg-[#242e42]/80 border border-white/15 p-0.5">
+                    <button
+                      type="button"
+                      onClick={() => setPrivateGameType('capsa')}
+                      className={`px-2.5 py-0.5 rounded-full text-[10px] font-bold ${
+                        privateGameType === 'capsa' ? 'bg-white/18 text-white' : 'text-white/60'
+                      }`}
+                    >
+                      Capsa
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setPrivateGameType('holdem')}
+                      className={`px-2.5 py-0.5 rounded-full text-[10px] font-bold ${
+                        privateGameType === 'holdem' ? 'bg-white/18 text-white' : 'text-white/60'
+                      }`}
+                    >
+                      Hold&apos;em
+                    </button>
+                  </div>
                 </div>
                 <p className={`text-white/75 ${compact ? 'text-[11px]' : 'text-xs'}`}>
                   {lang === 'id'
-                    ? 'Bagikan kode 6 karakter ke teman. Kursi kosong bisa diisi bot.'
-                    : 'Share a 6-character code with friends. Bots can fill empty seats.'}
+                    ? 'Bagikan link atau kode 6 karakter ke teman. Kursi kosong bisa diisi bot.'
+                    : 'Share a link or 6-character code with friends. Bots can fill empty seats.'}
                 </p>
               </div>
-              <div className="flex flex-wrap gap-3 text-xs text-[#eef3ff]">
-                <label className="flex items-center gap-1.5 font-semibold">
-                  <input
-                    type="checkbox"
-                    checked={instantWinEnabled}
-                    onChange={(e) => setInstantWinEnabled(e.target.checked)}
-                    className="w-3.5 h-3.5 accent-[#63e6be]"
-                  />
-                  <span className={compact ? 'text-[11px]' : 'text-xs'}>Instan Menang</span>
-                </label>
-                <label className="flex items-center gap-1.5 font-semibold">
-                  <input
-                    type="checkbox"
-                    checked={jokerEnabled}
-                    onChange={(e) => setJokerEnabled(e.target.checked)}
-                    className="w-3.5 h-3.5 accent-[#63e6be]"
-                  />
-                  <span className={compact ? 'text-[11px]' : 'text-xs'}>Joker Langka</span>
-                </label>
-              </div>
+              {privateGameType === 'capsa' ? (
+                <div className="flex flex-wrap gap-3 text-xs text-[#eef3ff]">
+                  <label className="flex items-center gap-1.5 font-semibold">
+                    <input
+                      type="checkbox"
+                      checked={instantWinEnabled}
+                      onChange={(e) => setInstantWinEnabled(e.target.checked)}
+                      className="w-3.5 h-3.5 accent-[#63e6be]"
+                    />
+                    <span className={compact ? 'text-[11px]' : 'text-xs'}>Instant Win</span>
+                  </label>
+                  <label className="flex items-center gap-1.5 font-semibold">
+                    <input
+                      type="checkbox"
+                      checked={jokerEnabled}
+                      onChange={(e) => setJokerEnabled(e.target.checked)}
+                      className="w-3.5 h-3.5 accent-[#63e6be]"
+                    />
+                    <span className={compact ? 'text-[11px]' : 'text-xs'}>Rare Joker</span>
+                  </label>
+                </div>
+              ) : (
+                <div className="grid grid-cols-2 gap-2 text-xs">
+                  <select
+                    value={holdemPrivateBB}
+                    onChange={(e) => setHoldemPrivateBB(Number(e.target.value))}
+                    className="sculpt-input rounded-xl px-2.5 py-1.5 text-xs font-bold"
+                  >
+                    {HOLDEM_BLINDS.map((b) => (
+                      <option key={b.bigBlind} value={b.bigBlind} className="bg-[#232c3f]">
+                        Blinds {b.label}
+                      </option>
+                    ))}
+                  </select>
+                  <div className="grid grid-cols-2 gap-1">
+                    {([6, 9] as const).map((sz) => (
+                      <button
+                        key={sz}
+                        type="button"
+                        onClick={() => setHoldemPrivateSeats(sz)}
+                        className={`rounded-xl text-xs font-bold ${
+                          holdemPrivateSeats === sz
+                            ? 'bg-white/20 text-white border border-white/30'
+                            : 'bg-[#242e42]/70 text-white/60 border border-white/10'
+                        }`}
+                      >
+                        {sz}-Max
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              )}
               <button
                 type="button"
                 data-sfx="enter_game"
@@ -1585,7 +2095,31 @@ export function LobbyScreen() {
                   </p>
                 </div>
               </div>
-              <div className="flex items-center gap-1.5">
+              <div className="flex items-center gap-1.5 flex-wrap">
+                <div className="inline-flex items-center rounded-full bg-[#242e42]/80 border border-white/15 p-0.5">
+                  {(
+                    [
+                      ['all', 'All'],
+                      ['capsa', 'Capsa'],
+                      ['holdem', "Hold'em"],
+                    ] as const
+                  ).map(([gKey, label]) => (
+                    <button
+                      key={gKey}
+                      type="button"
+                      onClick={() => setLeaderboardGame(gKey)}
+                      className={`rounded-full font-bold transition-all ${
+                        compact ? 'min-h-[26px] px-2 text-[10px]' : 'min-h-[30px] px-2.5 text-xs'
+                      } ${
+                        leaderboardGame === gKey
+                          ? 'bg-white/18 text-white shadow-sm'
+                          : 'text-white/60 hover:text-white'
+                      }`}
+                    >
+                      {label}
+                    </button>
+                  ))}
+                </div>
                 <div className="inline-flex items-center rounded-full bg-[#242e42]/80 border border-white/15 p-0.5">
                   {(
                     [
@@ -1612,7 +2146,7 @@ export function LobbyScreen() {
                 </div>
                 <button
                   type="button"
-                  onClick={() => void fetchLeaderboard(leaderboardPeriod)}
+                  onClick={() => void fetchLeaderboard(leaderboardPeriod, leaderboardGame)}
                   className="sculpt-btn min-h-[30px] px-3 rounded-full text-xs font-bold text-white"
                 >
                   ↻

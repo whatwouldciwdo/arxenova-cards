@@ -31,6 +31,7 @@ import {
   WaitingPlayerSummary,
 } from '@arxenova/engine';
 import { Database, StoredUser } from '../store/database.js';
+import { HoldemController } from './holdemController.js';
 
 type TypedIO = Server<ClientToServerEvents, ServerToClientEvents>;
 type TypedSocket = Socket<ClientToServerEvents, ServerToClientEvents>;
@@ -90,11 +91,23 @@ export class RoomManager {
   private inviteIndex = new Map<string, string>(); // inviteCode -> roomId
   private userRoomMap = new Map<string, string>(); // userId -> roomId
   private userSockets = new Map<string, Set<string>>(); // userId -> Set<socketId>
+  private holdem: HoldemController;
 
   constructor(
     private readonly io: TypedIO,
     private readonly db: Database,
-  ) {}
+  ) {
+    this.holdem = new HoldemController({
+      io: this.io,
+      db: this.db,
+      inviteIndex: this.inviteIndex,
+      userRoomMap: this.userRoomMap,
+      userSockets: this.userSockets,
+      generateInviteCode: () => this.generateInviteCode(),
+      leaveAnyRoom: (socket, userId) => this.leaveCurrentRoom(socket, userId),
+      getPlayerRoomPresence: (userId) => this.getPlayerRoomPresence(userId),
+    });
+  }
 
   listPublicRooms(): RoomSummary[] {
     const result: RoomSummary[] = [];
@@ -102,6 +115,7 @@ export class RoomManager {
       if (room.mode !== 'public') continue;
       result.push(this.toSummary(room));
     }
+    result.push(...this.holdem.listPublicRooms());
     return result;
   }
 
@@ -144,12 +158,13 @@ export class RoomManager {
 
   getPlayerRoomPresence(userId: string): PlayerRoomPresence | undefined {
     const room = this.getUserRoom(userId);
-    if (!room) return undefined;
+    if (!room) return this.holdem.getPlayerRoomPresence(userId);
     const isGameRunning =
       room.countdownSeconds !== null ||
       (room.engine !== null && room.engine.phase !== 'WAITING');
     return {
       roomId: room.roomId,
+      gameType: 'capsa',
       roomName: room.name,
       baseStake: room.config.baseStake,
       minChips: getMinChipsForStake(room.config.baseStake),
@@ -173,6 +188,9 @@ export class RoomManager {
       }
     | { ok: false; error: string }
   > {
+    if (this.holdem.hasRoom(roomId)) {
+      return this.holdem.getRoomInviteCandidates(roomId, requesterId);
+    }
     const room = this.rooms.get(roomId);
     if (!room) return { ok: false, error: 'Room not found.' };
     const inRoom =
@@ -266,6 +284,7 @@ export class RoomManager {
     avatar: string,
     username?: string,
   ): void {
+    this.holdem.notifyProfileUpdated(userId, displayName, avatar, username);
     const room = this.getUserRoom(userId);
     if (!room) return;
     const member =
@@ -312,7 +331,7 @@ export class RoomManager {
     }
     socketSet.add(socket.id);
 
-    // Reconnect check: if user already belongs to an active room (seated or waiting), restore them!
+    // Reconnect check: if user already belongs to an active room (Capsa or Hold'em), restore them!
     const existingRoomId = this.userRoomMap.get(user.id);
     if (existingRoomId) {
       const room = this.rooms.get(existingRoomId);
@@ -323,13 +342,19 @@ export class RoomManager {
         if (member) {
           this.restoreMemberConnection(room, member, socket);
         }
+      } else {
+        this.holdem.handleReconnect(socket, user);
       }
     }
 
     socket.on('room:create', async (payload, ack) => {
       try {
+        if (payload.gameType === 'holdem') {
+          await this.holdem.createRoom(socket, user, payload, ack);
+          return;
+        }
         if (payload.gameType !== 'capsa') {
-          ack({ ok: false, error: "Texas Hold'em is coming in the next update. Choose Capsa Banting." });
+          ack({ ok: false, error: 'Unsupported game type.' });
           return;
         }
         const freshUser = (await this.db.getUserById(user.id)) ?? user;
@@ -415,6 +440,11 @@ export class RoomManager {
 
         if (!targetId) {
           ack({ ok: false, error: 'Kode room tidak ditemukan.' });
+          return;
+        }
+
+        if (this.holdem.hasRoom(targetId)) {
+          await this.holdem.joinRoom(socket, user, targetId, payload.buyIn, ack);
           return;
         }
 
@@ -523,8 +553,12 @@ export class RoomManager {
 
     socket.on('room:quick_match', async (payload, ack) => {
       try {
+        if (payload.gameType === 'holdem') {
+          await this.holdem.quickMatch(socket, user, payload, ack);
+          return;
+        }
         if (payload.gameType !== 'capsa') {
-          ack({ ok: false, error: 'Quick Match saat ini tersedia untuk Capsa Banting.' });
+          ack({ ok: false, error: 'Unsupported game type.' });
           return;
         }
 
@@ -649,6 +683,10 @@ export class RoomManager {
     });
 
     socket.on('room:fill_bots', (payload, ack) => {
+      if (this.holdem.getUserRoom(user.id)) {
+        this.holdem.fillBots(user.id, payload.botDifficulty ?? 'medium', ack);
+        return;
+      }
       const room = this.getUserRoom(user.id);
       if (!room) {
         ack?.({ ok: false, error: 'Kamu tidak berada di dalam room.' });
@@ -664,6 +702,10 @@ export class RoomManager {
     });
 
     socket.on('room:start', (ack) => {
+      if (this.holdem.getUserRoom(user.id)) {
+        this.holdem.startRoom(user.id, ack);
+        return;
+      }
       const room = this.getUserRoom(user.id);
       if (!room) {
         ack?.({ ok: false, error: 'Kamu tidak berada di dalam room.' });
@@ -687,6 +729,11 @@ export class RoomManager {
 
     socket.on('room:invite', async (payload, ack) => {
       try {
+        if (this.holdem.getUserRoom(user.id)) {
+          const targetId = typeof payload?.targetUserId === 'string' ? payload.targetUserId.trim() : '';
+          await this.holdem.handleInvitePlayer(user, targetId, ack);
+          return;
+        }
         const room = this.getUserRoom(user.id);
         if (!room) {
           ack?.({ ok: false, error: 'You are not in a room.' });
@@ -949,9 +996,32 @@ export class RoomManager {
       }
     });
 
+    // Texas Hold'em gameplay events
+    socket.on('holdem:action', (payload, ack) => {
+      this.holdem.handleAction(user.id, payload, ack);
+    });
+
+    socket.on('holdem:next_hand', (ack) => {
+      void this.holdem.handleNextHand(user.id, ack);
+    });
+
+    socket.on('holdem:sit_out', (payload, ack) => {
+      this.holdem.handleSitOut(user.id, Boolean(payload?.sitOut), ack);
+    });
+
+    socket.on('holdem:top_up', (payload, ack) => {
+      void this.holdem.handleTopUp(user.id, Number(payload?.amount ?? 0), ack);
+    });
+
+    socket.on('holdem:use_timebank', (ack) => {
+      this.holdem.handleUseTimeBank(user.id, ack);
+    });
+
     socket.on('chat:send', (payload, ack) => {
-      const room = this.getUserRoom(user.id);
-      if (!room) {
+      const capsaRoom = this.getUserRoom(user.id);
+      const holdemRoom = capsaRoom ? null : this.holdem.getUserRoom(user.id);
+      const roomId = capsaRoom?.roomId ?? holdemRoom?.roomId;
+      if (!roomId) {
         ack?.({ ok: false, error: 'Tidak berada di meja.' });
         return;
       }
@@ -961,19 +1031,23 @@ export class RoomManager {
         return;
       }
 
-      const chatSender =
-        room.members.find((m) => m.playerId === user.id) ??
-        room.waitingQueue.find((m) => m.playerId === user.id);
+      const senderName =
+        (capsaRoom
+          ? (
+              capsaRoom.members.find((m) => m.playerId === user.id) ??
+              capsaRoom.waitingQueue.find((m) => m.playerId === user.id)
+            )?.displayName
+          : this.holdem.getChatSenderName(roomId, user.id)) ?? user.displayName;
       const msg: ChatMessage = {
         id: crypto.randomUUID(),
-        roomId: room.roomId,
+        roomId,
         senderId: user.id,
-        senderName: chatSender?.displayName ?? user.displayName,
+        senderName,
         text: cleaned,
         isReaction: Boolean(payload.isReaction),
         timestamp: Date.now(),
       };
-      this.io.to(room.roomId).emit('chat:message', msg);
+      this.io.to(roomId).emit('chat:message', msg);
       ack?.({ ok: true });
     });
 
@@ -990,7 +1064,10 @@ export class RoomManager {
       }
 
       const room = this.getUserRoom(user.id);
-      if (!room) return;
+      if (!room) {
+        this.holdem.handleDisconnect(socket, user.id);
+        return;
+      }
 
       const waitingMember = room.waitingQueue.find((m) => m.playerId === user.id);
       if (waitingMember) {
@@ -1484,6 +1561,10 @@ export class RoomManager {
   private leaveCurrentRoom(socket: TypedSocket, userId: string): void {
     const roomId = this.userRoomMap.get(userId);
     if (!roomId) return;
+    if (this.holdem.hasRoom(roomId)) {
+      this.holdem.leaveRoom(socket, userId);
+      return;
+    }
     socket.leave(roomId);
     const room = this.rooms.get(roomId);
     if (!room) {

@@ -51,6 +51,17 @@ export function ProfileModal({ compact, onClose }: { compact: boolean; onClose: 
   const totalWon = mpWon + botWon;
   const totalWinRate = totalPlayed > 0 ? Math.round((totalWon / totalPlayed) * 100) : 0;
 
+  const hStats = user.stats.holdem ?? {
+    multiplayerPlayed: 0,
+    multiplayerWon: 0,
+    botPlayed: 0,
+    botWon: 0,
+    biggestWin: 0,
+  };
+  const hTotalPlayed = hStats.multiplayerPlayed + hStats.botPlayed;
+  const hTotalWon = hStats.multiplayerWon + hStats.botWon;
+  const hWinRate = hTotalPlayed > 0 ? Math.round((hTotalWon / hTotalPlayed) * 100) : 0;
+
   const xpProgress = getLevelProgress(user.xp ?? 0);
 
   const initialsOption = (displayName.trim() || user.displayName).slice(0, 2).toUpperCase();
@@ -227,6 +238,26 @@ export function ProfileModal({ compact, onClose }: { compact: boolean; onClose: 
                     value={`${botWinRate}%`}
                     sub={`${botWon} menang / ${botPlayed}`}
                     accent="text-[#c0a6ff]"
+                  />
+                </div>
+
+                <p className="text-[10px] font-extrabold uppercase tracking-wider text-[#98f0e0] pt-1">
+                  Texas Hold&apos;em Statistics
+                </p>
+                <div className="grid grid-cols-2 gap-2">
+                  <StatBox
+                    compact={compact}
+                    label="Hold'em Win Rate"
+                    value={`${hWinRate}%`}
+                    sub={`${hTotalWon}/${hTotalPlayed} hands`}
+                    accent="text-[#63e6be]"
+                  />
+                  <StatBox
+                    compact={compact}
+                    label="Biggest Pot Won"
+                    value={hStats.biggestWin.toLocaleString()}
+                    sub="chips / hand"
+                    accent="text-[#ffe6a3]"
                   />
                 </div>
               </div>

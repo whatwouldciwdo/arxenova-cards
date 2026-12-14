@@ -560,8 +560,11 @@ app.get('/api/leaderboard', async (req, res) => {
     const rawPeriod = typeof req.query.period === 'string' ? req.query.period.toLowerCase() : 'all';
     const period: LeaderboardPeriod =
       rawPeriod === 'daily' || rawPeriod === 'weekly' ? rawPeriod : 'all';
-    const leaderboard = await db.getMultiplayerLeaderboard(25, period);
-    res.json({ period, leaderboard });
+    const rawGame = typeof req.query.game === 'string' ? req.query.game.toLowerCase() : 'all';
+    const game: 'all' | 'capsa' | 'holdem' =
+      rawGame === 'capsa' || rawGame === 'holdem' ? rawGame : 'all';
+    const leaderboard = await db.getMultiplayerLeaderboard(25, period, game);
+    res.json({ period, game, leaderboard });
   } catch (err) {
     console.error('[API] GET /api/leaderboard error:', err);
     res.status(500).json({ error: 'Gagal memuat papan peringkat.' });

@@ -9,6 +9,9 @@ import type {
   ChatMessage,
   ClientToServerEvents,
   FriendEntry,
+  HoldemActionType,
+  HoldemClientState,
+  HoldemConfig,
   RoomInvitePayload,
   RoomMode,
   ServerToClientEvents,
@@ -35,6 +38,19 @@ export interface ActiveRoom {
   state: CapsaClientState;
 }
 
+export interface ActiveHoldemRoom {
+  roomId: string;
+  gameType: 'holdem';
+  inviteCode?: string;
+  mode: RoomMode;
+  name: string;
+  hostId: string;
+  countdownSeconds?: number | null;
+  isWaiting?: boolean;
+  waitingPlayers?: WaitingPlayerSummary[];
+  state: HoldemClientState;
+}
+
 export interface XpGainNotice {
   delta: number;
   leveledUp: boolean;
@@ -50,6 +66,7 @@ interface AppState {
   socketConnected: boolean;
   reconnecting: boolean;
   activeRoom: ActiveRoom | null;
+  activeHoldemRoom: ActiveHoldemRoom | null;
   pendingJoinCode: string | null;
   friends: FriendEntry[];
   incomingInvite: RoomInvitePayload | null;
@@ -92,8 +109,22 @@ interface AppState {
     botDifficulty?: BotDifficulty;
     config?: Partial<CapsaConfig>;
   }) => Promise<void>;
-  joinRoom: (opts: { roomId?: string; inviteCode?: string }) => Promise<void>;
+  createHoldemRoom: (opts: {
+    mode: RoomMode;
+    name?: string;
+    botDifficulty?: BotDifficulty;
+    botCount?: number;
+    holdemConfig?: Partial<HoldemConfig>;
+    buyIn?: number;
+  }) => Promise<void>;
+  joinRoom: (opts: { roomId?: string; inviteCode?: string; buyIn?: number }) => Promise<void>;
   quickMatch: (baseStake?: number) => Promise<void>;
+  quickMatchHoldem: (opts?: {
+    smallBlind?: number;
+    bigBlind?: number;
+    maxSeats?: 6 | 9;
+    buyIn?: number;
+  }) => Promise<void>;
   fillBots: (difficulty?: BotDifficulty) => Promise<void>;
   startRoom: () => Promise<void>;
   invitePlayerToRoom: (targetUserId: string) => Promise<{ ok: boolean; error?: string }>;
@@ -106,6 +137,14 @@ interface AppState {
     category?: ShowCardCategory,
   ) => Promise<{ ok: boolean; error?: string }>;
   nextRound: () => Promise<void>;
+  holdemAction: (
+    action: HoldemActionType,
+    amount?: number,
+  ) => Promise<{ ok: boolean; error?: string }>;
+  holdemNextHand: () => Promise<void>;
+  holdemSitOut: (sitOut: boolean) => Promise<{ ok: boolean; error?: string }>;
+  holdemTopUp: (amount: number) => Promise<{ ok: boolean; error?: string }>;
+  holdemUseTimeBank: () => Promise<{ ok: boolean; error?: string }>;
   sendChat: (text: string, isReaction?: boolean) => Promise<void>;
 }
 
@@ -120,6 +159,7 @@ export const useAppStore = create<AppState>((set, get) => ({
   socketConnected: false,
   reconnecting: false,
   activeRoom: null,
+  activeHoldemRoom: null,
   pendingJoinCode: readInitialPendingJoin(),
   friends: [],
   incomingInvite: null,
@@ -223,6 +263,7 @@ export const useAppStore = create<AppState>((set, get) => ({
       socket: null,
       socketConnected: false,
       activeRoom: null,
+      activeHoldemRoom: null,
       friends: [],
       incomingInvite: null,
       lastXpGain: null,
@@ -274,7 +315,7 @@ export const useAppStore = create<AppState>((set, get) => ({
     socket.on('disconnect', () =>
       set((s) => ({
         socketConnected: false,
-        reconnecting: Boolean(s.activeRoom),
+        reconnecting: Boolean(s.activeRoom || s.activeHoldemRoom),
       })),
     );
 
@@ -319,11 +360,33 @@ export const useAppStore = create<AppState>((set, get) => ({
         sound.playPass();
       }
 
-      set({ activeRoom: payload });
+      set({ activeRoom: payload, activeHoldemRoom: null });
+    });
+
+    socket.on('holdem:state', (payload) => {
+      const prev = get().activeHoldemRoom;
+      const prevHand = prev?.state.handNumber ?? 0;
+      const prevBoardLen = prev?.state.communityCards.length ?? 0;
+      const prevVersion = prev?.state.version ?? -1;
+
+      if (payload.state.handNumber > prevHand && payload.state.phase === 'PREFLOP') {
+        if (prev?.countdownSeconds) sound.play('countdown_go');
+        sound.play('deal');
+      } else if (payload.state.communityCards.length > prevBoardLen) {
+        sound.play('card_select');
+      } else if (payload.state.version > prevVersion && payload.state.phase !== 'WAITING') {
+        const foldedSomeone = payload.state.seats.some(
+          (s, i) => s.hasFolded && prev?.state.seats[i] && !prev.state.seats[i]!.hasFolded,
+        );
+        if (foldedSomeone) sound.playPass();
+        else if (payload.state.totalPot > (prev?.state.totalPot ?? 0)) sound.play('menu_click');
+      }
+
+      set({ activeHoldemRoom: payload, activeRoom: null });
     });
 
     socket.on('room:event', (ev) => {
-      if (ev.name === 'round_result') {
+      if (ev.name === 'round_result' || ev.name === 'hand_result') {
         sound.playWin();
         void get().refreshUser();
       } else if (ev.name === 'table_reset') {
@@ -457,6 +520,33 @@ export const useAppStore = create<AppState>((set, get) => ({
     });
   },
 
+  createHoldemRoom: async (opts) => {
+    const socket = get().socket;
+    if (!socket) throw new Error('Server connection is not ready.');
+    await new Promise<void>((resolve, reject) => {
+      socket.emit(
+        'room:create',
+        {
+          gameType: 'holdem',
+          mode: opts.mode,
+          name: opts.name,
+          botDifficulty: opts.botDifficulty,
+          botCount: opts.botCount,
+          holdemConfig: opts.holdemConfig,
+          buyIn: opts.buyIn,
+        },
+        (res) => {
+          if (res.ok) {
+            set({ chatMessages: [], shownCardsEvent: null, shownCategoriesThisRound: [] });
+            resolve();
+          } else {
+            reject(new Error(res.error));
+          }
+        },
+      );
+    });
+  },
+
   joinRoom: async (opts) => {
     const socket = get().socket;
     if (!socket) throw new Error('Koneksi server belum siap.');
@@ -484,6 +574,31 @@ export const useAppStore = create<AppState>((set, get) => ({
           reject(new Error(res.error));
         }
       });
+    });
+  },
+
+  quickMatchHoldem: async (opts) => {
+    const socket = get().socket;
+    if (!socket) throw new Error('Server connection is not ready.');
+    await new Promise<void>((resolve, reject) => {
+      socket.emit(
+        'room:quick_match',
+        {
+          gameType: 'holdem',
+          smallBlind: opts?.smallBlind,
+          bigBlind: opts?.bigBlind,
+          maxSeats: opts?.maxSeats,
+          buyIn: opts?.buyIn,
+        },
+        (res) => {
+          if (res.ok) {
+            set({ chatMessages: [], shownCardsEvent: null, shownCategoriesThisRound: [] });
+            resolve();
+          } else {
+            reject(new Error(res.error));
+          }
+        },
+      );
     });
   },
 
@@ -525,6 +640,7 @@ export const useAppStore = create<AppState>((set, get) => ({
     }
     set({
       activeRoom: null,
+      activeHoldemRoom: null,
       reconnecting: false,
       incomingInvite: null,
       lastXpGain: null,
@@ -608,6 +724,68 @@ export const useAppStore = create<AppState>((set, get) => ({
     if (!socket) return;
     await new Promise<void>((resolve) => {
       socket.emit('capsa:next_round', () => resolve());
+    });
+  },
+
+  holdemAction: async (action, amount) => {
+    const socket = get().socket;
+    const room = get().activeHoldemRoom;
+    if (!socket || !room) return { ok: false, error: 'Not connected to poker table.' };
+    return new Promise((resolve) => {
+      socket.emit(
+        'holdem:action',
+        {
+          actionId: crypto.randomUUID(),
+          version: room.state.version,
+          action,
+          amount,
+        },
+        (res) => {
+          if (!res.ok && res.error) get().showToast(res.error);
+          resolve(res);
+        },
+      );
+    });
+  },
+
+  holdemNextHand: async () => {
+    const socket = get().socket;
+    if (!socket) return;
+    await new Promise<void>((resolve) => {
+      socket.emit('holdem:next_hand', () => resolve());
+    });
+  },
+
+  holdemSitOut: async (sitOut) => {
+    const socket = get().socket;
+    if (!socket) return { ok: false, error: 'Not connected.' };
+    return new Promise((resolve) => {
+      socket.emit('holdem:sit_out', { sitOut }, (res) => {
+        if (!res.ok && res.error) get().showToast(res.error);
+        resolve(res);
+      });
+    });
+  },
+
+  holdemTopUp: async (amount) => {
+    const socket = get().socket;
+    if (!socket) return { ok: false, error: 'Not connected.' };
+    return new Promise((resolve) => {
+      socket.emit('holdem:top_up', { amount }, (res) => {
+        if (!res.ok && res.error) get().showToast(res.error);
+        resolve(res);
+      });
+    });
+  },
+
+  holdemUseTimeBank: async () => {
+    const socket = get().socket;
+    if (!socket) return { ok: false, error: 'Not connected.' };
+    return new Promise((resolve) => {
+      socket.emit('holdem:use_timebank', (res) => {
+        if (!res.ok && res.error) get().showToast(res.error);
+        resolve(res);
+      });
     });
   },
 

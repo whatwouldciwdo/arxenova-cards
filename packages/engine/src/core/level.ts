@@ -68,6 +68,22 @@ export function calculateCapsaRoundXp(opts: {
 }
 
 /**
+ * XP awarded after completing a Texas Hold'em hand.
+ */
+export function calculateHoldemHandXp(opts: {
+  isMultiplayer: boolean;
+  won: boolean;
+  reachedShowdown?: boolean;
+}): number {
+  if (opts.isMultiplayer) {
+    const base = opts.won ? 30 : 12;
+    return base + (opts.won && opts.reachedShowdown ? 10 : 0);
+  }
+  const base = opts.won ? 14 : 6;
+  return base + (opts.won && opts.reachedShowdown ? 6 : 0);
+}
+
+/**
  * Minimum chips required to enter or be invited to a table at a given base stake.
  * Covers a standard 13-card hand at 1x stake (e.g., 1K stake -> 13K min chips).
  */

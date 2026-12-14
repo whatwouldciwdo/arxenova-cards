@@ -7,6 +7,12 @@ import {
   ShowCardCategory,
 } from './capsa.js';
 import { CardId } from './cards.js';
+import {
+  HoldemActionType,
+  HoldemClientState,
+  HoldemConfig,
+  HoldemHandResult,
+} from './holdem.js';
 
 export type GameType = 'capsa' | 'holdem';
 export type RoomMode = 'bot' | 'private' | 'public';
@@ -33,6 +39,13 @@ export interface UserProfile {
       botWon: number;
       biggestWin: number;
     };
+    holdem?: {
+      multiplayerPlayed: number;
+      multiplayerWon: number;
+      botPlayed: number;
+      botWon: number;
+      biggestWin: number;
+    };
   };
   lastDailyBonusAt?: string;
   lastRefillAt?: string;
@@ -42,8 +55,11 @@ export type FriendshipStatus = 'none' | 'friends' | 'outgoing_pending' | 'incomi
 
 export interface PlayerRoomPresence {
   roomId: string;
+  gameType?: GameType;
   roomName: string;
   baseStake: number;
+  smallBlind?: number;
+  bigBlind?: number;
   minChips: number;
   playerCount: number;
   maxPlayers: number;
@@ -99,9 +115,12 @@ export interface InviteCandidate {
 export interface RoomInvitePayload {
   inviteId: string;
   roomId: string;
+  gameType?: GameType;
   roomName: string;
   inviteCode?: string;
   baseStake: number;
+  smallBlind?: number;
+  bigBlind?: number;
   minChips: number;
   playerCount: number;
   maxPlayers: number;
@@ -161,6 +180,10 @@ export interface RoomSummary {
   mode: RoomMode;
   name: string;
   baseStake: number;
+  smallBlind?: number;
+  bigBlind?: number;
+  minBuyIn?: number;
+  maxBuyIn?: number;
   playerCount: number;
   maxPlayers: number;
   botCount: number;
@@ -204,17 +227,26 @@ export interface ClientToServerEvents {
       botDifficulty?: BotDifficulty;
       botCount?: number;
       config?: Partial<CapsaConfig>;
+      holdemConfig?: Partial<HoldemConfig>;
+      buyIn?: number;
     },
     ack: (res: { ok: true; roomId: string; inviteCode?: string } | { ok: false; error: string }) => void,
   ) => void;
 
   'room:join': (
-    payload: { roomId?: string; inviteCode?: string },
+    payload: { roomId?: string; inviteCode?: string; buyIn?: number },
     ack: (res: { ok: true; roomId: string } | { ok: false; error: string }) => void,
   ) => void;
 
   'room:quick_match': (
-    payload: { gameType: GameType; baseStake?: number },
+    payload: {
+      gameType: GameType;
+      baseStake?: number;
+      smallBlind?: number;
+      bigBlind?: number;
+      maxSeats?: 6 | 9;
+      buyIn?: number;
+    },
     ack: (res: { ok: true; roomId: string } | { ok: false; error: string }) => void,
   ) => void;
 
@@ -254,6 +286,25 @@ export interface ClientToServerEvents {
 
   'capsa:next_round': (ack?: (res: { ok: boolean; error?: string }) => void) => void;
 
+  'holdem:action': (
+    payload: { actionId: string; version: number; action: HoldemActionType; amount?: number },
+    ack?: (res: { ok: boolean; error?: string }) => void,
+  ) => void;
+
+  'holdem:next_hand': (ack?: (res: { ok: boolean; error?: string }) => void) => void;
+
+  'holdem:sit_out': (
+    payload: { sitOut: boolean },
+    ack?: (res: { ok: boolean; error?: string }) => void,
+  ) => void;
+
+  'holdem:top_up': (
+    payload: { amount: number },
+    ack?: (res: { ok: boolean; error?: string }) => void,
+  ) => void;
+
+  'holdem:use_timebank': (ack?: (res: { ok: boolean; error?: string }) => void) => void;
+
   'chat:send': (
     payload: { text: string; isReaction?: boolean },
     ack?: (res: { ok: boolean; error?: string }) => void,
@@ -264,6 +315,7 @@ export interface ClientToServerEvents {
 export interface ServerToClientEvents {
   'room:state': (payload: {
     roomId: string;
+    gameType?: 'capsa';
     inviteCode?: string;
     mode: RoomMode;
     name: string;
@@ -274,16 +326,35 @@ export interface ServerToClientEvents {
     state: CapsaClientState;
   }) => void;
 
+  'holdem:state': (payload: {
+    roomId: string;
+    gameType: 'holdem';
+    inviteCode?: string;
+    mode: RoomMode;
+    name: string;
+    hostId: string;
+    countdownSeconds?: number | null;
+    isWaiting?: boolean;
+    waitingPlayers?: WaitingPlayerSummary[];
+    state: HoldemClientState;
+  }) => void;
+
   'room:event': (payload: {
     name:
       | 'round_result'
+      | 'hand_result'
       | 'player_joined'
       | 'player_left'
       | 'player_reconnected'
       | 'table_reset'
       | 'cards_shown'
       | 'countdown_tick';
-    data: CapsaRoundResult | CardsShownEventData | { seconds: number } | Record<string, unknown>;
+    data:
+      | CapsaRoundResult
+      | HoldemHandResult
+      | CardsShownEventData
+      | { seconds: number }
+      | Record<string, unknown>;
   }) => void;
 
   'chat:message': (msg: ChatMessage) => void;

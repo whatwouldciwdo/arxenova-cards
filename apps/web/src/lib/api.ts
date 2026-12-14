@@ -188,9 +188,9 @@ export const api = {
   listPublicRooms() {
     return request<{ rooms: RoomSummary[] }>('/api/rooms');
   },
-  getLeaderboard(period: LeaderboardPeriod = 'all') {
-    const qs = `?period=${encodeURIComponent(period)}`;
-    return request<{ period: LeaderboardPeriod; leaderboard: LeaderboardEntry[] }>(
+  getLeaderboard(period: LeaderboardPeriod = 'all', game: 'all' | 'capsa' | 'holdem' = 'all') {
+    const qs = `?period=${encodeURIComponent(period)}&game=${encodeURIComponent(game)}`;
+    return request<{ period: LeaderboardPeriod; game: string; leaderboard: LeaderboardEntry[] }>(
       `/api/leaderboard${qs}`,
     );
   },

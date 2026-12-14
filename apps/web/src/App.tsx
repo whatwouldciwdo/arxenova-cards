@@ -1,6 +1,7 @@
 import { useEffect, useRef } from 'react';
 import { AuthScreen } from './components/AuthScreen';
 import { CapsaTable } from './components/CapsaTable';
+import { HoldemTable } from './components/HoldemTable';
 import { LandscapeGuard } from './components/LandscapeGuard';
 import { LobbyScreen } from './components/LobbyScreen';
 import { useViewportMode } from './lib/useViewportMode';
@@ -13,6 +14,7 @@ export function App() {
     authLoading,
     socketConnected,
     activeRoom,
+    activeHoldemRoom,
     pendingJoinCode,
     incomingInvite,
     lang,
@@ -95,7 +97,7 @@ export function App() {
         lang={lang}
         tableTheme={tableTheme}
         onRequestLandscape={() => void viewport.enterLandscapeFullscreen()}
-        onLeaveTable={activeRoom ? () => void leaveRoom() : undefined}
+        onLeaveTable={activeRoom || activeHoldemRoom ? () => void leaveRoom() : undefined}
       />
     );
   }
@@ -121,6 +123,8 @@ export function App() {
         </div>
       ) : !user ? (
         <AuthScreen />
+      ) : activeHoldemRoom ? (
+        <HoldemTable />
       ) : activeRoom ? (
         <CapsaTable />
       ) : (
@@ -165,10 +169,22 @@ export function App() {
 
           <div className="flex items-center justify-between text-[10px] text-[#cfe0ff] bg-[#242e42]/70 rounded-xl px-2.5 py-1.5">
             <span>
-              {lang === 'id' ? 'Taruhan' : 'Stake'}:{' '}
-              <strong className="text-[#ffe6a3]">
-                {incomingInvite.baseStake.toLocaleString()}
-              </strong>
+              {incomingInvite.gameType === 'holdem' ? (
+                <>
+                  Blinds:{' '}
+                  <strong className="text-[#ffe6a3]">
+                    {(incomingInvite.smallBlind ?? 500).toLocaleString()}/
+                    {(incomingInvite.bigBlind ?? incomingInvite.baseStake).toLocaleString()}
+                  </strong>
+                </>
+              ) : (
+                <>
+                  {lang === 'id' ? 'Taruhan' : 'Stake'}:{' '}
+                  <strong className="text-[#ffe6a3]">
+                    {incomingInvite.baseStake.toLocaleString()}
+                  </strong>
+                </>
+              )}
             </span>
             <span>
               {incomingInvite.playerCount}/{incomingInvite.maxPlayers}{' '}
