@@ -79,6 +79,7 @@ const DATA_DIR = path.resolve(process.cwd(), 'data');
 const DB_FILE = path.join(DATA_DIR, 'db.json');
 
 export const INITIAL_CHIPS = 100_000;
+export const BANKRUPTCY_CLAIM_AMOUNT = 100_000;
 export const DAILY_BONUS_CHIPS = 50_000;
 export const DAILY_BONUS_XP = 15;
 export const REFILL_THRESHOLD = 5_000;
@@ -145,6 +146,7 @@ function normalizeUser(raw: Partial<StoredUser> & { id: string }): StoredUser {
     stats,
     lastDailyBonusAt: raw.lastDailyBonusAt,
     lastRefillAt: raw.lastRefillAt,
+    bankruptcyClaimAmount: Math.max(0, Math.floor(Number(raw.bankruptcyClaimAmount ?? 0))),
     createdAt: raw.createdAt || now,
     lastLoginAt: raw.lastLoginAt || now,
   };
@@ -276,11 +278,13 @@ export class Database {
         stats JSONB NOT NULL,
         last_daily_bonus_at TIMESTAMPTZ,
         last_refill_at TIMESTAMPTZ,
+        bankruptcy_claim_amount BIGINT NOT NULL DEFAULT 0,
         created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
         last_login_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
       );
       ALTER TABLE users ADD COLUMN IF NOT EXISTS username TEXT;
       ALTER TABLE users ADD COLUMN IF NOT EXISTS xp INT NOT NULL DEFAULT 0;
+      ALTER TABLE users ADD COLUMN IF NOT EXISTS bankruptcy_claim_amount BIGINT NOT NULL DEFAULT 0;
       CREATE INDEX IF NOT EXISTS idx_users_email_lower ON users (LOWER(email));
 
       CREATE TABLE IF NOT EXISTS wallet_transactions (
@@ -533,6 +537,7 @@ export class Database {
       stats: rawStats,
       lastDailyBonusAt: row.last_daily_bonus_at ? new Date(String(row.last_daily_bonus_at)).toISOString() : undefined,
       lastRefillAt: row.last_refill_at ? new Date(String(row.last_refill_at)).toISOString() : undefined,
+      bankruptcyClaimAmount: Math.max(0, Math.floor(Number(row.bankruptcy_claim_amount ?? 0))),
       createdAt: row.created_at ? new Date(String(row.created_at)).toISOString() : new Date().toISOString(),
       lastLoginAt: row.last_login_at ? new Date(String(row.last_login_at)).toISOString() : new Date().toISOString(),
     });
@@ -648,10 +653,10 @@ export class Database {
     await this.pool.query(
       `INSERT INTO users (
         id, type, role, username, display_name, avatar, email, password_hash, google_id,
-        chips, level, xp, stats, last_daily_bonus_at, last_refill_at, created_at, last_login_at
+        chips, level, xp, stats, last_daily_bonus_at, last_refill_at, bankruptcy_claim_amount, created_at, last_login_at
       ) VALUES (
         $1, $2, $3, $4, $5, $6, $7, $8, $9,
-        $10, $11, $12, $13::jsonb, $14, $15, $16, $17
+        $10, $11, $12, $13::jsonb, $14, $15, $16, $17, $18
       )
       ON CONFLICT (id) DO UPDATE SET
         type = EXCLUDED.type,
@@ -668,6 +673,7 @@ export class Database {
         stats = EXCLUDED.stats,
         last_daily_bonus_at = EXCLUDED.last_daily_bonus_at,
         last_refill_at = EXCLUDED.last_refill_at,
+        bankruptcy_claim_amount = EXCLUDED.bankruptcy_claim_amount,
         last_login_at = EXCLUDED.last_login_at`,
       [
         normalized.id,
@@ -685,6 +691,7 @@ export class Database {
         JSON.stringify(normalized.stats),
         normalized.lastDailyBonusAt ?? null,
         normalized.lastRefillAt ?? null,
+        normalized.bankruptcyClaimAmount ?? 0,
         normalized.createdAt,
         normalized.lastLoginAt,
       ],
@@ -800,12 +807,22 @@ export class Database {
       chipDelta: number;
       newChips: number;
     },
-  ): Promise<{ user: StoredUser; xpEarned: number; leveledUp: boolean; previousLevel: number } | null> {
+  ): Promise<{
+    user: StoredUser;
+    xpEarned: number;
+    leveledUp: boolean;
+    previousLevel: number;
+    isBankrupt: boolean;
+  } | null> {
     const user = await this.getUserById(userId);
     if (!user) return null;
 
     const previousLevel = user.level;
     user.chips = Math.max(0, Math.floor(opts.newChips));
+    const isBankrupt = !opts.won && user.chips === 0;
+    if (isBankrupt) {
+      user.bankruptcyClaimAmount = BANKRUPTCY_CLAIM_AMOUNT;
+    }
     if (opts.isMultiplayer) {
       user.stats.capsa.multiplayerPlayed += 1;
       if (opts.won) user.stats.capsa.multiplayerWon += 1;
@@ -847,6 +864,7 @@ export class Database {
       xpEarned,
       leveledUp: saved.level > previousLevel,
       previousLevel,
+      isBankrupt,
     };
   }
 
@@ -991,6 +1009,33 @@ export class Database {
       note: 'Isi Ulang Gratis',
     });
     return { ok: true, user: saved, added: REFILL_AMOUNT };
+  }
+
+  async claimBankruptcyRelief(
+    userId: string,
+  ): Promise<{ ok: true; user: StoredUser; added: number } | { ok: false; error: string }> {
+    const user = await this.getUserById(userId);
+    if (!user) return { ok: false, error: 'Pengguna tidak ditemukan.' };
+
+    const pendingAmount = Math.max(0, Math.floor(user.bankruptcyClaimAmount ?? 0));
+    if (pendingAmount <= 0) {
+      return {
+        ok: false,
+        error: 'Tidak ada klaim chip bangkrut yang tersedia.',
+      };
+    }
+
+    user.chips += pendingAmount;
+    user.bankruptcyClaimAmount = 0;
+    const saved = await this.saveUser(user);
+    await this.logTransaction({
+      userId: saved.id,
+      delta: pendingAmount,
+      balanceAfter: saved.chips,
+      reason: 'refill',
+      note: `Klaim Bangkrut (+${pendingAmount.toLocaleString()} Chip)`,
+    });
+    return { ok: true, user: saved, added: pendingAmount };
   }
 
   async injectChips(
@@ -1823,6 +1868,7 @@ export class Database {
       stats: user.stats,
       lastDailyBonusAt: user.lastDailyBonusAt,
       lastRefillAt: user.lastRefillAt,
+      bankruptcyClaimAmount: Math.max(0, Math.floor(user.bankruptcyClaimAmount ?? 0)),
     };
   }
 }

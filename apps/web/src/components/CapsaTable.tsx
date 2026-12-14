@@ -75,6 +75,7 @@ export function CapsaTable() {
     fillBots,
     startRoom,
     leaveRoom,
+    exitBankruptRoom,
     sendChat,
     showToast,
   } = useAppStore();
@@ -1462,6 +1463,7 @@ export function CapsaTable() {
                 position="top"
                 isActive={state.phase === 'PLAYING' && state.currentTurnSeat === seatTop.seatIndex}
                 isPassed={state.phase === 'PLAYING' && state.tablePlay !== null && seatTop.hasPassed}
+                isBankrupt={state.phase === 'ROUND_END' && seatTop.chips <= 0}
                 turnDeadline={
                   state.phase === 'PLAYING' && state.currentTurnSeat === seatTop.seatIndex
                     ? state.turnDeadline
@@ -1497,6 +1499,7 @@ export function CapsaTable() {
                 position="left"
                 isActive={state.phase === 'PLAYING' && state.currentTurnSeat === seatLeft.seatIndex}
                 isPassed={state.phase === 'PLAYING' && state.tablePlay !== null && seatLeft.hasPassed}
+                isBankrupt={state.phase === 'ROUND_END' && seatLeft.chips <= 0}
                 turnDeadline={
                   state.phase === 'PLAYING' && state.currentTurnSeat === seatLeft.seatIndex
                     ? state.turnDeadline
@@ -1532,6 +1535,7 @@ export function CapsaTable() {
                 position="right"
                 isActive={state.phase === 'PLAYING' && state.currentTurnSeat === seatRight.seatIndex}
                 isPassed={state.phase === 'PLAYING' && state.tablePlay !== null && seatRight.hasPassed}
+                isBankrupt={state.phase === 'ROUND_END' && seatRight.chips <= 0}
                 turnDeadline={
                   state.phase === 'PLAYING' && state.currentTurnSeat === seatRight.seatIndex
                     ? state.turnDeadline
@@ -2168,6 +2172,7 @@ export function CapsaTable() {
           nextRoundLabel={t.nextRound}
           onLeave={() => void leaveRoom()}
           onNextRound={() => void nextRound()}
+          onBankruptExit={exitBankruptRoom}
         />
       )}
     </div>
@@ -2183,6 +2188,7 @@ function SeatOrb({
   position,
   isActive,
   isPassed,
+  isBankrupt,
   turnDeadline,
   turnTimeoutMs,
   showOff,
@@ -2209,6 +2215,7 @@ function SeatOrb({
   position: 'top' | 'left' | 'right';
   isActive: boolean;
   isPassed: boolean;
+  isBankrupt?: boolean;
   turnDeadline: number | null;
   turnTimeoutMs: number;
   showOff: ShowOffRecord | null;
@@ -2270,8 +2277,12 @@ function SeatOrb({
             {seat.cardCount}
           </span>
 
-          {/* Persistent PASS pill or Offline/Autopilot indicator tucked across bottom edge of orb */}
-          {isPassed ? (
+          {/* Persistent BANKRUPT / PASS pill or Offline/Autopilot indicator tucked across bottom edge of orb */}
+          {isBankrupt ? (
+            <span className="absolute -bottom-1.5 px-2 py-0.5 rounded-full bg-gradient-to-r from-[#ff6b8b] to-[#c92a54] border border-[#ffd2df]/80 text-white text-[7px] font-black tracking-wider shadow whitespace-nowrap">
+              BANGKRUT
+            </span>
+          ) : isPassed ? (
             <span className="absolute -bottom-1.5 px-2 py-0.5 rounded-full bg-gradient-to-r from-[#f3709c] to-[#d4447c] border border-[#ffd2df]/70 text-white text-[8px] font-black tracking-wider shadow whitespace-nowrap">
               PASS
             </span>

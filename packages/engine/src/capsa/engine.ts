@@ -614,12 +614,13 @@ function settleRound(
         didShowOff: winnerShowedOff,
         chipDelta: totalWinnings,
         newChips,
+        isBankrupt: false,
       });
       return { ...seat, chips: newChips };
     }
 
     const entry = provisionalDeltas.get(seat.seatIndex)!;
-    const newChips = seat.chips + entry.delta;
+    const newChips = Math.max(0, seat.chips + entry.delta);
     settlements.push({
       seatIndex: seat.seatIndex,
       playerId: seat.playerId,
@@ -631,6 +632,7 @@ function settleRound(
       didShowOff: showOffSeats.has(seat.seatIndex),
       chipDelta: entry.delta,
       newChips,
+      isBankrupt: newChips <= 0,
     });
     return { ...seat, chips: newChips };
   });

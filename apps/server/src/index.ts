@@ -229,6 +229,25 @@ app.post('/api/wallet/refill', async (req, res) => {
   }
 });
 
+app.post('/api/wallet/bankruptcy-claim', async (req, res) => {
+  try {
+    const user = await requireUser(req, res);
+    if (!user) return;
+    const result = await db.claimBankruptcyRelief(user.id);
+    if (!result.ok) {
+      res.status(400).json({ error: result.error });
+      return;
+    }
+    roomManager.notifyWalletUpdated(result.user.id, result.user.chips, undefined, {
+      bankruptcyClaimAmount: result.user.bankruptcyClaimAmount ?? 0,
+    });
+    res.json({ user: db.toPublicProfile(result.user), added: result.added });
+  } catch (err) {
+    console.error('[API] bankruptcy-claim error:', err);
+    res.status(500).json({ error: 'Gagal mengklaim bantuan chip bangkrut.' });
+  }
+});
+
 // Social: Player Search, Public Profile & Friends
 app.get('/api/players/search', async (req, res) => {
   try {

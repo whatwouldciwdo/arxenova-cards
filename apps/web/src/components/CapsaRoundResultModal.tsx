@@ -21,6 +21,7 @@ interface CapsaRoundResultModalProps {
   nextRoundLabel: string;
   onLeave: () => void;
   onNextRound: () => void;
+  onBankruptExit?: () => void;
 }
 
 const GAIN_DELAY_MS = 250;
@@ -45,6 +46,7 @@ export function CapsaRoundResultModal({
   nextRoundLabel,
   onLeave,
   onNextRound,
+  onBankruptExit,
 }: CapsaRoundResultModalProps) {
   // Always rank winner at the very top (#1) and sort descending by chipDelta so biggest minus is at the bottom
   const sortedSettlements = useMemo(() => {
@@ -176,6 +178,35 @@ export function CapsaRoundResultModal({
   }, [result.roundNumber, result.winnerId, hasGain, hasLoss]);
 
   const iWon = !isWaitingSpectator && result.winnerId === currentUserId;
+  const iAmBankrupt = useMemo(
+    () =>
+      !isWaitingSpectator &&
+      sortedSettlements.some(
+        (s) =>
+          s.playerId === currentUserId &&
+          Boolean(s.isBankrupt || (s.seatIndex !== result.winnerSeat && s.newChips <= 0)),
+      ),
+    [isWaitingSpectator, sortedSettlements, currentUserId, result.winnerSeat],
+  );
+
+  // Automatic 3-second countdown & exit straight to Lobby after rolling animation lands when bankrupt
+  const [autoExitSec, setAutoExitSec] = useState<number>(3);
+  useEffect(() => {
+    if (!iAmBankrupt || !lossDone || !onBankruptExit) return;
+    setAutoExitSec(3);
+    let secs = 3;
+    const timer = setInterval(() => {
+      secs -= 1;
+      if (secs <= 0) {
+        clearInterval(timer);
+        onBankruptExit();
+      } else {
+        setAutoExitSec(secs);
+      }
+    }, 1000);
+    return () => clearInterval(timer);
+  }, [iAmBankrupt, lossDone, onBankruptExit]);
+
   const showXp = Boolean(
     lastXpGain && Date.now() - lastXpGain.ts < 30_000 && !isWaitingSpectator,
   );
@@ -281,15 +312,20 @@ export function CapsaRoundResultModal({
             const avatarText = avatarByPlayer.get(s.playerId) ?? s.displayName.slice(0, 2).toUpperCase();
             const isBiggestMinus =
               rankIdx === sortedSettlements.length - 1 && isLoss && sortedSettlements.length > 1;
+            const isBankruptRow = Boolean(
+              s.isBankrupt || (s.seatIndex !== result.winnerSeat && s.newChips <= 0),
+            );
 
             const rankBadgeClass =
               rankIdx === 0
                 ? 'bg-gradient-to-br from-[#ffe399] via-[#f5ba57] to-[#d98732] text-[#281603] shadow-[0_2px_8px_rgba(245,186,87,0.45)]'
-                : rankIdx === 1
-                  ? 'bg-[#3d4c68] border border-white/25 text-[#e6eeff]'
-                  : rankIdx === 2
-                    ? 'bg-[#423a4f] border border-[#d6a98a]/40 text-[#f3d4be]'
-                    : 'bg-[#462a3d] border border-[#ff87a6]/40 text-[#ffb8cb]';
+                : isBankruptRow
+                  ? 'bg-gradient-to-br from-[#ff6b8b] to-[#c92a54] text-white shadow-[0_2px_8px_rgba(201,42,84,0.45)]'
+                  : rankIdx === 1
+                    ? 'bg-[#3d4c68] border border-white/25 text-[#e6eeff]'
+                    : rankIdx === 2
+                      ? 'bg-[#423a4f] border border-[#d6a98a]/40 text-[#f3d4be]'
+                      : 'bg-[#462a3d] border border-[#ff87a6]/40 text-[#ffb8cb]';
 
             return (
               <div
@@ -300,11 +336,13 @@ export function CapsaRoundResultModal({
                 } ${
                   isWinnerRow
                     ? 'bg-gradient-to-r from-[#1d4644]/85 via-[#253b52]/85 to-[#243248]/85 border-[#63e6be]/60 shadow-[0_6px_20px_rgba(25,75,70,0.35)]'
-                    : isMe
-                      ? 'bg-[#2c3852]/85 border-[#74c0fc]/50'
-                      : isBiggestMinus
-                        ? 'bg-[#332436]/80 border-[#ff87a6]/35'
-                        : 'bg-[#253044]/75 border-white/12'
+                    : isBankruptRow
+                      ? 'bg-gradient-to-r from-[#451d2e]/90 via-[#371d2c]/88 to-[#2a1d2b]/88 border-[#ff6b8b]/70 shadow-[0_6px_18px_rgba(190,40,85,0.28)]'
+                      : isMe
+                        ? 'bg-[#2c3852]/85 border-[#74c0fc]/50'
+                        : isBiggestMinus
+                          ? 'bg-[#332436]/80 border-[#ff87a6]/35'
+                          : 'bg-[#253044]/75 border-white/12'
                 }`}
               >
                 {/* Winner light sweep sheen */}
@@ -357,6 +395,11 @@ export function CapsaRoundResultModal({
                             SHOW OFF
                           </span>
                         )}
+                        {isBankruptRow && (
+                          <span className="px-1.5 py-[1px] rounded-full bg-gradient-to-r from-[#ff6b8b] to-[#d4447c] border border-[#ffd0dc]/70 text-white text-[8px] font-black tracking-wider uppercase shadow">
+                            {lang === 'id' ? 'BANGKRUT' : 'BANKRUPT'}
+                          </span>
+                        )}
                       </div>
 
                       <p
@@ -375,10 +418,14 @@ export function CapsaRoundResultModal({
                           : lang === 'id'
                             ? `Sisa ${s.remainingCount} kartu${
                                 s.multiplier > 1 ? ` (×${s.multiplier})` : ''
-                              }${s.showOffMultiplier > 1 ? ` • Show Off ×${s.showOffMultiplier}` : ''}`
+                              }${s.showOffMultiplier > 1 ? ` • Show Off ×${s.showOffMultiplier}` : ''}${
+                                isBankruptRow ? ' • Keluar dari meja' : ''
+                              }`
                             : `${s.remainingCount} cards left${
                                 s.multiplier > 1 ? ` (×${s.multiplier})` : ''
-                              }${s.showOffMultiplier > 1 ? ` • Show Off ×${s.showOffMultiplier}` : ''}`}
+                              }${s.showOffMultiplier > 1 ? ` • Show Off ×${s.showOffMultiplier}` : ''}${
+                                isBankruptRow ? ' • Left table' : ''
+                              }`}
                       </p>
                     </div>
                   </div>
@@ -406,8 +453,21 @@ export function CapsaRoundResultModal({
                             : '0'
                           : '0'}
                     </p>
-                    <p className={`text-white/60 font-semibold ${compact ? 'text-[9px]' : 'text-[11px]'}`}>
+                    <p
+                      className={`font-semibold ${
+                        compact ? 'text-[9px]' : 'text-[11px]'
+                      } ${
+                        isBankruptRow && isLanded
+                          ? 'text-[#ff9bb4] font-black'
+                          : 'text-white/60'
+                      }`}
+                    >
                       {animatedChips.toLocaleString()} chips
+                      {isBankruptRow && isLanded
+                        ? lang === 'id'
+                          ? ' • BANGKRUT'
+                          : ' • BANKRUPT'
+                        : ''}
                     </p>
                   </div>
                 </div>
@@ -433,27 +493,64 @@ export function CapsaRoundResultModal({
           })}
         </div>
 
+        {/* Bankruptcy Self-Notice Banner when viewer's chips hit 0 */}
+        {iAmBankrupt && (
+          <div
+            className={`relative rounded-2xl bg-gradient-to-r from-[#4c1c31]/90 to-[#361c34]/90 border border-[#ff6b8b]/65 text-center space-y-0.5 ${
+              compact ? 'px-3 py-1.5' : 'px-4 py-2.5'
+            }`}
+          >
+            <p className={`font-black text-[#ffb8cb] ${compact ? 'text-[11px]' : 'text-xs'}`}>
+              {lang === 'id'
+                ? 'Chip kamu habis (BANGKRUT) — keluar otomatis dari meja!'
+                : 'You went BANKRUPT (0 chips) — automatically exiting table!'}
+            </p>
+            <p className={`text-[#ffe6a3] font-semibold ${compact ? 'text-[9px]' : 'text-[11px]'}`}>
+              {lang === 'id'
+                ? 'Klaim bantuan +100.000 chip akibat bangkrut tersedia di Lobi awal.'
+                : 'A +100,000 chip bankruptcy relief claim is waiting for you in the Lobby.'}
+            </p>
+          </div>
+        )}
+
         {/* Footer Actions */}
         <div className="relative flex items-center justify-end gap-2 pt-0.5">
-          <button
-            type="button"
-            onClick={onLeave}
-            className={`sculpt-btn rounded-2xl font-bold text-white ${
-              compact ? 'min-h-[34px] px-4 text-xs' : 'min-h-[42px] px-5 text-sm'
-            }`}
-          >
-            {leaveLabel}
-          </button>
-          <button
-            type="button"
-            data-sfx="enter_game"
-            onClick={onNextRound}
-            className={`ref-cta-btn rounded-2xl font-black uppercase ${
-              compact ? 'min-h-[34px] px-5 text-xs' : 'min-h-[42px] px-6 text-sm'
-            }`}
-          >
-            {nextRoundLabel}
-          </button>
+          {iAmBankrupt ? (
+            <button
+              type="button"
+              data-sfx="enter_game"
+              onClick={onBankruptExit ?? onLeave}
+              className={`w-full ref-cta-btn rounded-2xl font-black uppercase ${
+                compact ? 'min-h-[34px] px-4 text-xs' : 'min-h-[42px] px-5 text-sm'
+              }`}
+            >
+              {lang === 'id'
+                ? `Keluar ke Lobi & Klaim +100K${lossDone ? ` (${autoExitSec}s)` : ''}`
+                : `Exit to Lobby & Claim +100K${lossDone ? ` (${autoExitSec}s)` : ''}`}
+            </button>
+          ) : (
+            <>
+              <button
+                type="button"
+                onClick={onLeave}
+                className={`sculpt-btn rounded-2xl font-bold text-white ${
+                  compact ? 'min-h-[34px] px-4 text-xs' : 'min-h-[42px] px-5 text-sm'
+                }`}
+              >
+                {leaveLabel}
+              </button>
+              <button
+                type="button"
+                data-sfx="enter_game"
+                onClick={onNextRound}
+                className={`ref-cta-btn rounded-2xl font-black uppercase ${
+                  compact ? 'min-h-[34px] px-5 text-xs' : 'min-h-[42px] px-6 text-sm'
+                }`}
+              >
+                {nextRoundLabel}
+              </button>
+            </>
+          )}
         </div>
       </div>
     </div>

@@ -30,7 +30,7 @@ import {
   toCapsaClientState,
   WaitingPlayerSummary,
 } from '@arxenova/engine';
-import { Database, StoredUser } from '../store/database.js';
+import { BANKRUPTCY_CLAIM_AMOUNT, Database, StoredUser } from '../store/database.js';
 import { HoldemController } from './holdemController.js';
 
 type TypedIO = Server<ClientToServerEvents, ServerToClientEvents>;
@@ -123,7 +123,13 @@ export class RoomManager {
     userId: string,
     chips: number,
     notice?: string,
-    extra?: { xp?: number; level?: number; xpDelta?: number; leveledUp?: boolean },
+    extra?: {
+      xp?: number;
+      level?: number;
+      xpDelta?: number;
+      leveledUp?: boolean;
+      bankruptcyClaimAmount?: number;
+    },
   ): void {
     const room = this.getUserRoom(userId);
     if (room) {
@@ -965,23 +971,71 @@ export class RoomManager {
         // Promote any waiting players into open or bot seats before dealing next round!
         await this.promoteWaitingPlayers(room);
 
-        // Sync latest user chips before dealing next round
-        const syncedSeats = await Promise.all(
-          room.engine.seats.map(async (seat) => {
-            if (seat.isBot) return seat;
-            const fresh = await this.db.getUserById(seat.playerId);
-            return fresh
-              ? {
-                  ...seat,
-                  username: fresh.username,
-                  chips: fresh.chips,
-                  displayName: fresh.displayName,
-                  avatar: fresh.avatar,
-                }
-              : seat;
-          }),
-        );
-        room.engine = { ...room.engine, seats: syncedSeats };
+        // Sync latest user chips & evict any human who somehow has 0 chips before dealing
+        const survivingMembers: RoomMember[] = [];
+        for (const member of room.members) {
+          if (member.isBot && !member.autopilot) {
+            if (member.chips > 0) survivingMembers.push(member);
+            continue;
+          }
+          const fresh = await this.db.getUserById(member.playerId);
+          if (fresh) {
+            member.username = fresh.username;
+            member.chips = fresh.chips;
+            member.displayName = fresh.displayName;
+            member.avatar = fresh.avatar;
+          }
+          if (member.chips <= 0) {
+            this.removeMemberFromRoom(room, member.playerId);
+            continue;
+          }
+          survivingMembers.push(member);
+        }
+        room.members = survivingMembers;
+
+        if (room.members.length < 4) {
+          if (room.mode === 'bot' || room.mode === 'public') {
+            const existingBotDiff =
+              room.members.find((m) => m.isBot && m.botDifficulty)?.botDifficulty ?? 'medium';
+            this.fillRemainingSeatsWithBots(room, existingBotDiff);
+          } else {
+            // Private room with < 4 players after bankruptcy exit -> return to WAITING so host can invite or fill bots
+            room.engine = null;
+            this.broadcastRoomState(room);
+            this.io.to(room.roomId).emit('error:notice', {
+              message:
+                'Pemain yang bangkrut telah keluar dari meja. Undang pemain baru atau klik Isi Bot untuk lanjut.',
+            });
+            ack?.({ ok: true });
+            return;
+          }
+        }
+
+        // Rebuild engine cleanly from current room.members (so bankrupt seats are completely gone)
+        const prevRoundNo = room.engine.roundNumber;
+        const prevWinnerId = room.engine.lastResult?.winnerId ?? null;
+        const prevResult = room.engine.lastResult;
+        const nextPlayers: CapsaPlayerInput[] = room.members.slice(0, 4).map((m) => ({
+          playerId: m.playerId,
+          username: m.username,
+          displayName: m.displayName,
+          avatar: m.avatar,
+          isBot: m.isBot,
+          botDifficulty: m.botDifficulty,
+          chips: m.chips,
+          isConnected: m.isConnected,
+        }));
+        const rebuilt = createCapsaState(nextPlayers, room.config);
+        const mappedWinnerSeat = prevWinnerId
+          ? rebuilt.seats.findIndex((s) => s.playerId === prevWinnerId)
+          : -1;
+        room.engine = {
+          ...rebuilt,
+          roundNumber: prevRoundNo,
+          previousWinnerSeat: mappedWinnerSeat >= 0 ? mappedWinnerSeat : null,
+          phase: 'ROUND_END',
+          lastResult: prevResult,
+        };
 
         this.beginRoomCountdown(room, () => {
           if (!room.engine) return;
@@ -1133,11 +1187,20 @@ export class RoomManager {
   }
 
   private fillRemainingSeatsWithBots(room: CapsaRoom, difficulty: BotDifficulty): void {
+    const usedNames = new Set(room.members.map((m) => m.displayName));
     let idx = 0;
     const botStartingChips = Math.max(100_000, room.config.baseStake * 40);
     while (room.members.length < 4) {
-      const profile = BOT_PROFILES[idx % BOT_PROFILES.length]!;
-      idx++;
+      let profile = BOT_PROFILES[idx % BOT_PROFILES.length]!;
+      for (let attempt = 0; attempt < BOT_PROFILES.length; attempt++) {
+        const candidate = BOT_PROFILES[(idx + attempt) % BOT_PROFILES.length]!;
+        if (!usedNames.has(candidate.name)) {
+          profile = candidate;
+          idx = idx + attempt + 1;
+          break;
+        }
+      }
+      usedNames.add(profile.name);
       room.members.push({
         playerId: `bot_${crypto.randomUUID().slice(0, 6)}`,
         displayName: profile.name,
@@ -1224,33 +1287,63 @@ export class RoomManager {
     if (roundResult) {
       const humanCount = room.members.filter((m) => !m.isBot || m.autopilot).length;
       const isMultiplayer = humanCount >= 2;
+      const bankruptRecords: Array<{
+        playerId: string;
+        displayName: string;
+        isBot: boolean;
+        claimAmount: number;
+      }> = [];
 
       for (const s of roundResult.settlements) {
         const seat = nextState.seats[s.seatIndex];
         const member = seat ? room.members.find((m) => m.playerId === seat.playerId) : undefined;
-        if (!seat || (seat.isBot && !member?.autopilot)) continue;
-        try {
-          const rec = await this.db.recordCapsaRound(seat.playerId, {
-            isMultiplayer,
-            won: s.seatIndex === roundResult.winnerSeat,
-            isInstantWin: Boolean(roundResult.instantWinType),
-            chipDelta: s.chipDelta,
-            newChips: s.newChips,
-          });
-          if (rec && member?.socketId) {
-            this.io.to(member.socketId).emit('wallet:updated', {
-              chips: rec.user.chips,
-              xp: rec.user.xp,
-              level: rec.user.level,
-              xpDelta: rec.xpEarned,
-              leveledUp: rec.leveledUp,
-              notice: rec.leveledUp
-                ? `LEVEL UP! You reached Lv.${rec.user.level} (+${rec.xpEarned} EXP)`
-                : undefined,
+        if (!seat) continue;
+
+        const wentBankrupt = Boolean(
+          s.isBankrupt || (s.seatIndex !== roundResult.winnerSeat && s.newChips <= 0),
+        );
+
+        if (!seat.isBot || member?.autopilot) {
+          try {
+            const rec = await this.db.recordCapsaRound(seat.playerId, {
+              isMultiplayer,
+              won: s.seatIndex === roundResult.winnerSeat,
+              isInstantWin: Boolean(roundResult.instantWinType),
+              chipDelta: s.chipDelta,
+              newChips: s.newChips,
+            });
+            if (rec && member?.socketId) {
+              this.io.to(member.socketId).emit('wallet:updated', {
+                chips: rec.user.chips,
+                bankruptcyClaimAmount: rec.user.bankruptcyClaimAmount ?? 0,
+                xp: rec.user.xp,
+                level: rec.user.level,
+                xpDelta: rec.xpEarned,
+                leveledUp: rec.leveledUp,
+                notice: rec.leveledUp
+                  ? `LEVEL UP! You reached Lv.${rec.user.level} (+${rec.xpEarned} EXP)`
+                  : undefined,
+              });
+            }
+          } catch (err) {
+            console.error('[RoomManager] recordCapsaRound error:', err);
+          }
+
+          if (wentBankrupt) {
+            bankruptRecords.push({
+              playerId: seat.playerId,
+              displayName: seat.displayName,
+              isBot: false,
+              claimAmount: BANKRUPTCY_CLAIM_AMOUNT,
             });
           }
-        } catch (err) {
-          console.error('[RoomManager] recordCapsaRound error:', err);
+        } else if (wentBankrupt) {
+          bankruptRecords.push({
+            playerId: seat.playerId,
+            displayName: seat.displayName,
+            isBot: true,
+            claimAmount: 0,
+          });
         }
       }
 
@@ -1259,7 +1352,22 @@ export class RoomManager {
         name: 'round_result',
         data: roundResult,
       });
-      this.scheduleIdleCleanupIfAbandoned(room);
+
+      if (bankruptRecords.length > 0) {
+        // Emit bankruptcy notice BEFORE evicting sockets so both bankrupt players and tablemates receive it
+        this.io.to(room.roomId).emit('room:event', {
+          name: 'player_bankrupt',
+          data: {
+            players: bankruptRecords,
+            claimAmount: BANKRUPTCY_CLAIM_AMOUNT,
+          },
+        });
+        this.evictBankruptPlayers(room, bankruptRecords);
+      }
+
+      if (this.rooms.has(room.roomId)) {
+        this.scheduleIdleCleanupIfAbandoned(room);
+      }
       return;
     }
 
@@ -1572,6 +1680,64 @@ export class RoomManager {
       return;
     }
     this.removeMemberFromRoom(room, userId);
+  }
+
+  private evictBankruptPlayers(
+    room: CapsaRoom,
+    bankruptRecords: Array<{
+      playerId: string;
+      displayName: string;
+      isBot: boolean;
+      claimAmount: number;
+    }>,
+  ): void {
+    const bankruptIds = new Set(bankruptRecords.map((b) => b.playerId));
+
+    for (const b of bankruptRecords) {
+      const member = room.members.find((m) => m.playerId === b.playerId);
+      if (member?.disconnectTimer) {
+        clearTimeout(member.disconnectTimer);
+        member.disconnectTimer = undefined;
+      }
+
+      if (!b.isBot) {
+        if (this.userRoomMap.get(b.playerId) === room.roomId) {
+          this.userRoomMap.delete(b.playerId);
+        }
+        const socketIds = new Set<string>();
+        if (member?.socketId) socketIds.add(member.socketId);
+        const userSids = this.userSockets.get(b.playerId);
+        if (userSids) {
+          for (const sid of userSids) socketIds.add(sid);
+        }
+        for (const sid of socketIds) {
+          const sock = this.io.sockets.sockets.get(sid);
+          if (sock) sock.leave(room.roomId);
+        }
+      }
+    }
+
+    room.members = room.members.filter((m) => !bankruptIds.has(m.playerId));
+
+    const remainingHumans = room.members.filter((m) => !m.isBot || m.autopilot);
+    if (remainingHumans.length === 0 && room.waitingQueue.length === 0) {
+      this.clearRoomTimers(room);
+      if (room.inviteCode) this.inviteIndex.delete(room.inviteCode);
+      this.rooms.delete(room.roomId);
+      return;
+    }
+
+    if (bankruptIds.has(room.hostId)) {
+      const nextHostId = remainingHumans[0]?.playerId ?? room.waitingQueue[0]?.playerId;
+      if (nextHostId) room.hostId = nextHostId;
+    }
+
+    for (const b of bankruptRecords) {
+      this.io.to(room.roomId).emit('room:event', {
+        name: 'player_left',
+        data: { playerId: b.playerId, reason: 'bankrupt' },
+      });
+    }
   }
 
   private removeMemberFromRoom(room: CapsaRoom, userId: string): void {

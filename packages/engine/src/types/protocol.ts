@@ -49,6 +49,7 @@ export interface UserProfile {
   };
   lastDailyBonusAt?: string;
   lastRefillAt?: string;
+  bankruptcyClaimAmount?: number;
 }
 
 export type FriendshipStatus = 'none' | 'friends' | 'outgoing_pending' | 'incoming_pending';
@@ -345,6 +346,7 @@ export interface ServerToClientEvents {
       | 'hand_result'
       | 'player_joined'
       | 'player_left'
+      | 'player_bankrupt'
       | 'player_reconnected'
       | 'table_reset'
       | 'cards_shown'
@@ -360,6 +362,7 @@ export interface ServerToClientEvents {
   'chat:message': (msg: ChatMessage) => void;
   'wallet:updated': (payload: {
     chips: number;
+    bankruptcyClaimAmount?: number;
     xp?: number;
     level?: number;
     xpDelta?: number;

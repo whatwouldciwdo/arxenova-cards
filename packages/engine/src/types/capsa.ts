@@ -151,6 +151,7 @@ export interface CapsaSeatSettlement {
   didShowOff: boolean;
   chipDelta: number;
   newChips: number;
+  isBankrupt?: boolean;
 }
 
 export interface CapsaRoundResult {

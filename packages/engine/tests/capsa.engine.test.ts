@@ -231,4 +231,43 @@ describe('Capsa Banting Engine', () => {
       expect(seat.cardCount).toBe(13);
     }
   });
+
+  it('marks losing players whose chips drop to 0 as bankrupt in settlement', () => {
+    const playersWithLowStack = PLAYERS.map((p, idx) => ({
+      ...p,
+      chips: idx === 1 ? 500 : 10_000,
+    }));
+    const initial = createCapsaState(playersWithLowStack, {
+      baseStake: 1_000,
+      instantWinEnabled: false,
+      jokerEnabled: false,
+    });
+    let state = finalizePrePlayShow(startCapsaRound(initial, 'seed-bankrupt-test'));
+    state = {
+      ...state,
+      phase: 'PLAYING',
+      currentTurnSeat: 0,
+      mustInclude3D: false,
+      tablePlay: null,
+      tableOwnerSeat: null,
+      seats: state.seats.map((s, idx) =>
+        idx === 0 ? { ...s, hand: ['2S'] } : { ...s, hand: ['3D', '4C', '5H'] },
+      ),
+    };
+
+    const res = applyCapsaPlay(state, state.seats[0]!.playerId, ['2S']);
+    expect(res.ok).toBe(true);
+    if (!res.ok || !res.roundResult) return;
+
+    const winnerSettlement = res.roundResult.settlements.find((s) => s.seatIndex === 0)!;
+    const bankruptSettlement = res.roundResult.settlements.find((s) => s.seatIndex === 1)!;
+    const survivorSettlement = res.roundResult.settlements.find((s) => s.seatIndex === 2)!;
+
+    expect(winnerSettlement.isBankrupt).toBe(false);
+    expect(bankruptSettlement.newChips).toBe(0);
+    expect(bankruptSettlement.chipDelta).toBe(-500);
+    expect(bankruptSettlement.isBankrupt).toBe(true);
+    expect(survivorSettlement.newChips).toBe(7_000);
+    expect(survivorSettlement.isBankrupt).toBe(false);
+  });
 });

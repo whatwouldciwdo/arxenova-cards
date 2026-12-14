@@ -127,6 +127,7 @@ interface AppState {
   startRoom: () => Promise<void>;
   invitePlayerToRoom: (targetUserId: string) => Promise<{ ok: boolean; error?: string }>;
   leaveRoom: () => Promise<void>;
+  exitBankruptRoom: () => void;
   playCards: (cards: CardId[]) => Promise<{ ok: boolean; error?: string }>;
   passTurn: () => Promise<{ ok: boolean; error?: string }>;
   showSpecialCards: (category: ShowCardCategory) => Promise<{ ok: boolean; error?: string }>;
@@ -467,6 +468,46 @@ export const useAppStore = create<AppState>((set, get) => ({
               : `${data.displayName} reconnected to the table.`,
           );
         }
+      } else if (ev.name === 'player_bankrupt') {
+        const data = ev.data as {
+          players?: Array<{
+            playerId: string;
+            displayName: string;
+            isBot?: boolean;
+            claimAmount?: number;
+          }>;
+          claimAmount?: number;
+        };
+        const bankruptList = data.players ?? [];
+        const me = get().user;
+        const myEntry = me ? bankruptList.find((p) => p.playerId === me.id) : undefined;
+        const others = bankruptList.filter((p) => !me || p.playerId !== me.id);
+
+        if (myEntry) {
+          const claimAmt = myEntry.claimAmount ?? data.claimAmount ?? 100_000;
+          set((s) => ({
+            user: s.user
+              ? {
+                  ...s.user,
+                  chips: 0,
+                  bankruptcyClaimAmount: Math.max(s.user.bankruptcyClaimAmount ?? 0, claimAmt),
+                }
+              : s.user,
+          }));
+          void get().refreshUser();
+          get().showToast(
+            get().lang === 'id'
+              ? `BANGKRUT! Chip habis — keluar dari meja & klaim +${claimAmt.toLocaleString()} chip di Lobi.`
+              : `BANKRUPT! Chips hit 0 — exiting table to claim +${claimAmt.toLocaleString()} chips in Lobby.`,
+          );
+        } else if (others.length > 0) {
+          const names = others.map((o) => o.displayName).join(', ');
+          get().showToast(
+            get().lang === 'id'
+              ? `${names} dinyatakan BANGKRUT (0 chip) dan keluar dari meja!`
+              : `${names} went BANKRUPT (0 chips) and left the table!`,
+          );
+        }
       } else if (ev.name === 'cards_shown') {
         const data = ev.data as CardsShownEventData;
         sound.play('show_card');
@@ -483,31 +524,38 @@ export const useAppStore = create<AppState>((set, get) => ({
       set((s) => ({ chatMessages: [...s.chatMessages.slice(-49), msg] }));
     });
 
-    socket.on('wallet:updated', ({ chips, xp, level, xpDelta, leveledUp, notice }) => {
-      set((s) => ({
-        user: s.user
-          ? {
-              ...s.user,
-              chips,
-              xp: typeof xp === 'number' ? xp : s.user.xp,
-              level: typeof level === 'number' ? level : s.user.level,
-            }
-          : s.user,
-        lastXpGain:
-          typeof xpDelta === 'number' && xpDelta > 0
+    socket.on(
+      'wallet:updated',
+      ({ chips, bankruptcyClaimAmount, xp, level, xpDelta, leveledUp, notice }) => {
+        set((s) => ({
+          user: s.user
             ? {
-                delta: xpDelta,
-                leveledUp: Boolean(leveledUp),
-                level: typeof level === 'number' ? level : (s.user?.level ?? 1),
-                ts: Date.now(),
+                ...s.user,
+                chips,
+                bankruptcyClaimAmount:
+                  typeof bankruptcyClaimAmount === 'number'
+                    ? bankruptcyClaimAmount
+                    : s.user.bankruptcyClaimAmount,
+                xp: typeof xp === 'number' ? xp : s.user.xp,
+                level: typeof level === 'number' ? level : s.user.level,
               }
-            : s.lastXpGain,
-      }));
-      if (notice) {
-        sound.play('win');
-        get().showToast(notice);
-      }
-    });
+            : s.user,
+          lastXpGain:
+            typeof xpDelta === 'number' && xpDelta > 0
+              ? {
+                  delta: xpDelta,
+                  leveledUp: Boolean(leveledUp),
+                  level: typeof level === 'number' ? level : (s.user?.level ?? 1),
+                  ts: Date.now(),
+                }
+              : s.lastXpGain,
+        }));
+        if (notice) {
+          sound.play('win');
+          get().showToast(notice);
+        }
+      },
+    );
 
     socket.on('room:invited', (invite) => {
       sound.play('countdown_go');
@@ -692,6 +740,18 @@ export const useAppStore = create<AppState>((set, get) => ({
       reconnecting: false,
       incomingInvite: null,
       lastXpGain: null,
+      chatMessages: [],
+      shownCardsEvent: null,
+      shownCategoriesThisRound: [],
+    });
+    void get().refreshUser();
+    void get().refreshFriends();
+  },
+
+  exitBankruptRoom: () => {
+    set({
+      activeRoom: null,
+      reconnecting: false,
       chatMessages: [],
       shownCardsEvent: null,
       shownCategoriesThisRound: [],

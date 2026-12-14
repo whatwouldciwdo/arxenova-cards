@@ -131,6 +131,13 @@ export const api = {
       token,
     );
   },
+  claimBankruptcyRelief(token: string) {
+    return request<{ user: UserProfile; added: number }>(
+      '/api/wallet/bankruptcy-claim',
+      { method: 'POST' },
+      token,
+    );
+  },
   createReport(
     token: string,
     input: {

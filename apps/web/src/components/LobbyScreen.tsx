@@ -11,6 +11,7 @@ import {
 } from '@arxenova/engine';
 import { api } from '../lib/api';
 import { copy } from '../lib/i18n';
+import { sound } from '../lib/sound';
 import { useViewportMode } from '../lib/useViewportMode';
 import { useAppStore } from '../store/useAppStore';
 import { AdminModal } from './AdminModal';
@@ -114,6 +115,7 @@ export function LobbyScreen() {
   const [leaderboardGame, setLeaderboardGame] = useState<'all' | 'capsa' | 'holdem'>('all');
   const [loadingList, setLoadingList] = useState(false);
   const [actionBusy, setActionBusy] = useState(false);
+  const [claimingBankruptcy, setClaimingBankruptcy] = useState(false);
   const [showRulesModal, setShowRulesModal] = useState(false);
   const [tutorialSeen, setTutorialSeen] = useState<boolean>(() => {
     try {
@@ -375,6 +377,26 @@ export function LobbyScreen() {
     }
   }
 
+  async function handleBankruptcyClaim() {
+    if (!token || claimingBankruptcy) return;
+    setClaimingBankruptcy(true);
+    try {
+      const res = await api.claimBankruptcyRelief(token);
+      sound.play('win');
+      showToast(
+        lang === 'id'
+          ? `Bantuan bangkrut +${res.added.toLocaleString()} chip berhasil diklaim!`
+          : `Bankruptcy relief +${res.added.toLocaleString()} chips claimed!`,
+      );
+      await refreshUser();
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Gagal mengklaim bantuan bangkrut.');
+    } finally {
+      setClaimingBankruptcy(false);
+    }
+  }
+
+  const bankruptcyClaimAmount = Math.max(0, Math.floor(user.bankruptcyClaimAmount ?? 0));
   const xpProgress = getLevelProgress(user.xp ?? 0);
 
   return (
@@ -404,7 +426,7 @@ export function LobbyScreen() {
             >
               {user.avatar}
             </span>
-            <span className="absolute -bottom-1 -right-1 px-1.5 py-0.2 rounded-full bg-gradient-to-r from-[#63e6be] to-[#50b8f7] text-[#0f2033] text-[9px] font-black shadow">
+            <span className="absolute -bottom-1 -right-1 px-1.5 py-[1px] rounded-full bg-gradient-to-r from-[#63e6be] to-[#50b8f7] text-[#0f2033] text-[9px] font-black shadow">
               Lv.{user.level}
             </span>
           </div>
@@ -477,7 +499,25 @@ export function LobbyScreen() {
             </span>
           </div>
 
-          {user.chips < 5_000 ? (
+          {bankruptcyClaimAmount > 0 ? (
+            <button
+              type="button"
+              disabled={claimingBankruptcy}
+              onClick={() => void handleBankruptcyClaim()}
+              className={`ref-cta-btn-sm rounded-full font-black animate-pulse disabled:opacity-50 ${
+                compact ? 'min-h-[28px] px-2.5 text-[10px]' : 'min-h-[34px] px-3.5 text-xs'
+              }`}
+              title={
+                lang === 'id'
+                  ? `Klaim bantuan chip bangkrut +${bankruptcyClaimAmount.toLocaleString()}`
+                  : `Claim +${bankruptcyClaimAmount.toLocaleString()} bankruptcy relief chips`
+              }
+            >
+              {lang === 'id'
+                ? `Klaim +${Math.round(bankruptcyClaimAmount / 1000)}K`
+                : `Claim +${Math.round(bankruptcyClaimAmount / 1000)}K`}
+            </button>
+          ) : user.chips < 5_000 ? (
             <button
               type="button"
               onClick={handleRefill}
@@ -614,9 +654,63 @@ export function LobbyScreen() {
         {view === 'hub' && (
           <div
             className={`w-full max-w-5xl flex flex-col items-center justify-center ${
-              compact ? 'gap-2.5 py-1' : 'gap-8 py-4'
+              compact ? 'gap-2 py-1' : 'gap-6 py-3'
             }`}
           >
+            {/* Prominent Bankruptcy Relief Claim Card (+100,000 Chips) shown right in the main Lobby */}
+            {bankruptcyClaimAmount > 0 && (
+              <div
+                role="region"
+                aria-label="Bankruptcy Chip Claim"
+                className={`w-full max-w-xl glass-panel rounded-2xl border border-[#ff87a6]/60 bg-gradient-to-r from-[#3f2035]/85 via-[#2e2742]/85 to-[#243449]/85 shadow-xl flex items-center justify-between gap-3 animate-result-modal-in ${
+                  compact ? 'px-3 py-1.5' : 'px-4 py-3'
+                }`}
+              >
+                <div className="flex items-center gap-2.5 min-w-0">
+                  <img
+                    src="/icons/chip-gold.png"
+                    alt=""
+                    width={512}
+                    height={512}
+                    className={`object-contain shrink-0 drop-shadow ${compact ? 'w-7 h-7' : 'w-10 h-10'}`}
+                  />
+                  <div className="min-w-0 leading-tight">
+                    <div className="flex items-center gap-1.5 flex-wrap">
+                      <span className="px-1.5 py-[1px] rounded-full bg-gradient-to-r from-[#ff6b8b] to-[#d4447c] text-white text-[8px] font-black uppercase tracking-wider">
+                        {lang === 'id' ? 'BANGKRUT' : 'BANKRUPT'}
+                      </span>
+                      <p className={`font-black text-[#ffe6a3] truncate ${compact ? 'text-[11px]' : 'text-sm'}`}>
+                        {lang === 'id'
+                          ? `Bantuan Chip +${bankruptcyClaimAmount.toLocaleString()}`
+                          : `+${bankruptcyClaimAmount.toLocaleString()} Relief Chips`}
+                      </p>
+                    </div>
+                    {!compact && (
+                      <p className="text-[11px] text-[#dce6fa] mt-0.5 truncate">
+                        {lang === 'id'
+                          ? 'Chip kamu habis akibat kalah di meja Capsa. Klaim untuk kembali bermain!'
+                          : 'Your chips ran out at the Capsa table. Claim now to jump back in!'}
+                      </p>
+                    )}
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  disabled={claimingBankruptcy}
+                  onClick={() => void handleBankruptcyClaim()}
+                  className={`ref-cta-btn rounded-xl font-black uppercase shrink-0 disabled:opacity-50 ${
+                    compact ? 'min-h-[28px] px-3 text-[10px]' : 'min-h-[38px] px-4 text-xs'
+                  }`}
+                >
+                  {claimingBankruptcy
+                    ? '...'
+                    : lang === 'id'
+                      ? `Klaim +${bankruptcyClaimAmount.toLocaleString()}`
+                      : `Claim +${bankruptcyClaimAmount.toLocaleString()}`}
+                </button>
+              </div>
+            )}
+
             {/* Central 5-Medallion Horizontal Row */}
             <div
               className={`w-full flex items-center justify-center ${
