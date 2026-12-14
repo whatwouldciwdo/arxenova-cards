@@ -10,7 +10,7 @@ COPY apps/server/package.json apps/server/tsconfig.json ./apps/server/
 COPY apps/web/package.json apps/web/tsconfig.json ./apps/web/
 
 # Single install pass (avoids Windows-lockfile missing Linux optional binaries & npm ci --workspace crash)
-RUN npm install --no-audit --no-fund --fetch-retries=5 --fetch-retry-mintimeout=2000
+RUN npm install --no-audit --no-fund --maxsockets=6 --fetch-timeout=30000
 
 COPY packages/engine ./packages/engine
 COPY apps/server ./apps/server
