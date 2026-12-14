@@ -111,7 +111,6 @@ export function HoldemTable() {
   const state = activeHoldemRoom?.state;
   const legal = state?.legalActions ?? null;
 
-  // Clean up animation timers on unmount
   useEffect(() => {
     return () => {
       if (dealTimerRef.current) clearTimeout(dealTimerRef.current);
@@ -123,7 +122,6 @@ export function HoldemTable() {
     };
   }, []);
 
-  // Reset refs when switching rooms
   useEffect(() => {
     lastDealtHandRef.current = 0;
     lastStreetKeyRef.current = '';
@@ -137,7 +135,6 @@ export function HoldemTable() {
     setPotFlightResult(null);
   }, [activeHoldemRoom?.roomId]);
 
-  // Trigger smooth dealing overlay on each new hand (timer in ref so state updates never freeze it!)
   useEffect(() => {
     if (!state) return;
     if (state.phase === 'PREFLOP' && state.handNumber > lastDealtHandRef.current) {
@@ -166,7 +163,6 @@ export function HoldemTable() {
     }
   }, [state?.phase, state?.handNumber, state?.communityCards.length]);
 
-  // Trigger subtle FLOP / TURN / RIVER callout ribbon when new community cards appear
   useEffect(() => {
     if (!state || state.handNumber === 0) return;
     if (state.phase === 'FLOP' || state.phase === 'TURN' || state.phase === 'RIVER') {
@@ -184,7 +180,6 @@ export function HoldemTable() {
     }
   }, [state?.phase, state?.handNumber]);
 
-  // Trigger flying golden chips from pot to winner seat(s) at SHOWDOWN
   useEffect(() => {
     if (!state) return;
     if (state.phase === 'SHOWDOWN' && state.lastResult) {
@@ -203,7 +198,7 @@ export function HoldemTable() {
     }
   }, [state?.phase, state?.lastResult]);
 
-  // Keep slider initialized to minBetOrRaiseTo whenever turn or legal bounds change
+  // Keep bet slider aligned to legal min..max
   useEffect(() => {
     if (!legal) return;
     if (legal.canBet || legal.canRaise) {
@@ -211,10 +206,19 @@ export function HoldemTable() {
         if (prev >= legal.minBetOrRaiseTo && prev <= legal.maxBetOrRaiseTo) return prev;
         return legal.minBetOrRaiseTo;
       });
+    } else if (legal.canAllIn) {
+      setBetAmount(legal.allInTo);
     }
-  }, [legal?.minBetOrRaiseTo, legal?.maxBetOrRaiseTo, legal?.canBet, legal?.canRaise, state?.version]);
+  }, [
+    legal?.minBetOrRaiseTo,
+    legal?.maxBetOrRaiseTo,
+    legal?.canBet,
+    legal?.canRaise,
+    legal?.canAllIn,
+    legal?.allInTo,
+    state?.version,
+  ]);
 
-  // Desktop keyboard shortcuts ref
   const keyHandlerRef = useRef<(e: KeyboardEvent) => void>(() => {});
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => keyHandlerRef.current(e);
@@ -266,7 +270,6 @@ export function HoldemTable() {
     Boolean(legal);
   const isHost = activeHoldemRoom.hostId === user.id;
 
-  // Arrange opponent seats clockwise starting from viewer's seat (or all seats if spectator)
   const opponentSeats: HoldemClientSeat[] = [];
   const totalSeats = state.seats.length;
   if (mySeatIdx !== null) {
@@ -278,10 +281,11 @@ export function HoldemTable() {
     for (const s of state.seats) opponentSeats.push(s);
   }
 
-  // Responsive density tiers so 2–9 seats fit cleanly on phones (667x375), tablets (1024x768), and desktops
+  // Responsive density tiers so 2–9 players fit cleanly from 667×375 phones up to 1920×1080 desktops
   const isDenseTable = opponentSeats.length >= 6;
   const ultraCompact = compact && (viewport.height <= 430 || viewport.width < 820);
   const boardCardSize: 'xs' | 'sm' | 'md' = ultraCompact ? 'xs' : compact ? 'sm' : 'md';
+  const myHoleCardSize: 'xs' | 'sm' | 'md' = ultraCompact ? 'xs' : compact ? 'sm' : 'md';
   const emptyBoardSlotClass =
     boardCardSize === 'xs'
       ? 'w-10 h-[3.4rem] rounded-lg'
@@ -336,7 +340,7 @@ export function HoldemTable() {
     if (!canTopUpNow) {
       showToast(
         lang === 'id'
-          ? 'Top-up tersedia di antara ronde atau setelah Fold.'
+          ? 'Top-up tersedia di antara hand atau setelah Fold.'
           : 'Top-up is available between hands or after folding.',
       );
       return;
@@ -388,7 +392,7 @@ export function HoldemTable() {
     }
   }
 
-  // Update desktop keyboard shortcuts
+  // Desktop keyboard shortcuts
   keyHandlerRef.current = (e: KeyboardEvent) => {
     if (e.metaKey || e.ctrlKey || e.altKey) return;
     const el = e.target as HTMLElement | null;
@@ -473,99 +477,109 @@ export function HoldemTable() {
     state.currentBet + Math.max(state.config.bigBlind, state.totalPot),
   );
 
-  const primaryAggLabel =
-    legal && (betAmount >= legal.maxBetOrRaiseTo || (!legal.canBet && !legal.canRaise))
-      ? `All-In ${formatShortChips(legal.allInTo)}`
-      : legal?.canBet
-        ? `Bet ${formatShortChips(betAmount)}`
-        : `Raise ${formatShortChips(betAmount)}`;
+  const canBetOrRaise = Boolean(isMyTurn && legal && (legal.canBet || legal.canRaise));
+  const canConfirmAgg = Boolean(
+    isMyTurn && legal && (legal.canBet || legal.canRaise || legal.canAllIn),
+  );
+  const sliderMin = legal?.minBetOrRaiseTo ?? state.config.bigBlind;
+  const sliderMax = Math.max(sliderMin + 1, legal?.maxBetOrRaiseTo ?? state.config.maxBuyIn);
+  const displayBetAmount = canBetOrRaise
+    ? betAmount
+    : isMyTurn && legal?.canAllIn
+      ? legal.allInTo
+      : state.currentBet > 0
+        ? state.currentBet
+        : state.config.bigBlind;
+  const sliderPct =
+    sliderMax > sliderMin
+      ? Math.max(0, Math.min(100, ((displayBetAmount - sliderMin) / (sliderMax - sliderMin)) * 100))
+      : 100;
 
   return (
     <div
-      className={`h-[100dvh] max-h-[100dvh] w-full overflow-hidden relative flex flex-col justify-between select-none text-[#f1f5ff] ${
+      className={`h-[100dvh] max-h-[100dvh] w-full overflow-hidden relative select-none text-[#f1f5ff] ${
         isSlate ? 'slate-room-bg' : 'emerald-room-bg'
       }`}
     >
-      {/* TOP-LEFT SCULPTED CLUSTER (Menu, Home, Hand History, Rankings) */}
+      {/* TOP-LEFT SCULPTED PETAL CLUSTER (Reference UI: Menu, Home, High Hand / Rankings, History) */}
       <div
-        className={`fixed z-30 flex items-center gap-1.5 ${
-          compact ? 'top-2 left-2.5' : 'top-4 left-4 gap-2'
+        className={`fixed z-30 flex flex-col items-start ${
+          compact ? 'top-2 left-2 gap-1' : 'top-3.5 left-3.5 gap-1.5'
         }`}
       >
-        <button
-          type="button"
-          onClick={() => setMenuOpen((o) => !o)}
-          aria-label="Table Settings"
-          className={`sculpt-btn rounded-full flex items-center justify-center text-[#eef3ff] ${
-            compact ? 'w-9 h-9' : 'w-11 h-11'
-          }`}
-        >
-          <svg
-            width={compact ? 16 : 19}
-            height={compact ? 16 : 19}
-            viewBox="0 0 24 24"
-            fill="none"
-            stroke="currentColor"
-            strokeWidth="2.4"
-            strokeLinecap="round"
-            aria-hidden="true"
+        <div className="flex items-center gap-1.5">
+          <button
+            type="button"
+            onClick={() => setMenuOpen((o) => !o)}
+            aria-label="Table Settings"
+            className={`poker-console-key rounded-2xl flex items-center justify-center text-[#eef3ff] ${
+              compact ? 'w-9 h-9' : 'w-11 h-11'
+            }`}
           >
-            <line x1="4" y1="7" x2="20" y2="7" />
-            <line x1="4" y1="12" x2="20" y2="12" />
-            <line x1="4" y1="17" x2="15" y2="17" />
-          </svg>
-        </button>
+            <svg
+              width={compact ? 16 : 19}
+              height={compact ? 16 : 19}
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              strokeWidth="2.4"
+              strokeLinecap="round"
+              aria-hidden="true"
+            >
+              <line x1="4" y1="7" x2="20" y2="7" />
+              <line x1="4" y1="12" x2="20" y2="12" />
+              <line x1="4" y1="17" x2="14" y2="17" />
+            </svg>
+          </button>
 
-        <button
-          type="button"
-          onClick={() => void leaveRoom()}
-          aria-label={t.leaveTable}
-          title={t.leaveTable}
-          className={`sculpt-btn rounded-full flex items-center justify-center text-[#eef3ff] ${
-            compact ? 'w-9 h-9' : 'w-11 h-11'
-          }`}
-        >
-          <svg
-            width={compact ? 16 : 19}
-            height={compact ? 16 : 19}
-            viewBox="0 0 24 24"
-            fill="none"
-            stroke="currentColor"
-            strokeWidth="2.2"
-            strokeLinecap="round"
-            strokeLinejoin="round"
-            aria-hidden="true"
+          <button
+            type="button"
+            onClick={() => setHistoryOpen((o) => !o)}
+            title={lang === 'id' ? 'Riwayat Hand' : 'Hand History'}
+            className={`poker-console-key relative rounded-2xl flex items-center justify-center text-[#eef3ff] ${
+              compact ? 'w-9 h-9 text-[10px]' : 'w-11 h-11 text-xs'
+            } ${historyOpen ? 'ring-2 ring-[#63e6be]/80' : ''}`}
           >
-            <path d="M3 10.5L12 3l9 7.5" />
-            <path d="M5 10v10h14V10" />
-          </svg>
-        </button>
-
-        <button
-          type="button"
-          onClick={() => setHistoryOpen((o) => !o)}
-          title={lang === 'id' ? 'Riwayat Tangan (Hand History)' : 'Hand History'}
-          className={`sculpt-btn relative rounded-full flex items-center justify-center text-[#eef3ff] ${
-            compact ? 'w-9 h-9 text-[10px]' : 'w-11 h-11 text-xs'
-          } ${historyOpen ? 'ring-2 ring-[#63e6be]/80' : ''}`}
-        >
-          <span className="font-black">H</span>
-          {state.handHistory.length > 0 && (
-            <span className="absolute -top-1 -right-1 min-w-[16px] h-4 px-1 rounded-full bg-[#6cbcf2] text-[#0f2033] text-[9px] font-black flex items-center justify-center">
-              {state.handHistory.length}
-            </span>
-          )}
-        </button>
+            <svg
+              width={compact ? 15 : 18}
+              height={compact ? 15 : 18}
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              strokeWidth="2.1"
+              strokeLinecap="round"
+              strokeLinejoin="round"
+              aria-hidden="true"
+            >
+              <circle cx="12" cy="12" r="9" />
+              <polyline points="12 7 12 12 15 14" />
+            </svg>
+            {state.handHistory.length > 0 && (
+              <span className="absolute -top-1 -right-1 min-w-[15px] h-[15px] px-1 rounded-full bg-[#6cbcf2] text-[#0f2033] text-[8px] font-black flex items-center justify-center">
+                {state.handHistory.length}
+              </span>
+            )}
+          </button>
+        </div>
 
         <button
           type="button"
           onClick={() => setRankingsOpen(true)}
-          title={lang === 'id' ? 'Urutan Kartu Poker' : 'Poker Hand Rankings'}
-          className={`sculpt-btn rounded-full flex items-center justify-center text-[#ffe6a3] font-black ${
-            compact ? 'w-9 h-9 text-xs' : 'w-11 h-11 text-sm'
-          }`}
+          title={lang === 'id' ? 'Urutan Tangan Poker' : 'High Hand / Poker Rankings'}
+          className="flex flex-col items-center gap-0.5 group"
         >
-          ♠
+          <span
+            className={`poker-console-key rounded-2xl flex items-center justify-center text-[#eef3ff] font-black group-hover:text-[#ffe6a3] ${
+              compact ? 'w-9 h-9 text-sm' : 'w-11 h-11 text-base'
+            }`}
+          >
+            ♠
+          </span>
+          {!compact && (
+            <span className="text-[10px] font-semibold text-white/75 tracking-wide">
+              High Hand
+            </span>
+          )}
         </button>
       </div>
 
@@ -708,45 +722,48 @@ export function HoldemTable() {
         </div>
       )}
 
-      {/* TOP-RIGHT STATUS & INVITE CLUSTER */}
+      {/* TOP-RIGHT CLUSTER (Compact Invite / Code / Blinds + Reference Exit Door Orb) */}
       <div
-        className={`fixed z-20 flex items-center gap-1.5 ${
-          compact ? 'top-2 right-2.5' : 'top-4 right-4'
+        className={`fixed z-30 flex items-center gap-1.5 ${
+          compact ? 'top-2 right-2' : 'top-3.5 right-3.5 gap-2'
         }`}
       >
         <button
           type="button"
           onClick={() => setShowInviteModal(true)}
           className={`ref-cta-btn-sm rounded-full font-extrabold flex items-center gap-1 ${
-            compact ? 'px-2.5 py-1 text-[10px]' : 'px-3.5 py-1.5 text-xs'
+            compact ? 'px-2.5 py-1 text-[10px]' : 'px-3 py-1.5 text-[11px]'
           }`}
         >
           + {lang === 'id' ? 'Undang' : 'Invite'}
         </button>
+
         {waitingPlayers.length > 0 && (
           <span
             className={`rounded-full bg-[#ffe399]/20 border border-[#ffe399]/60 font-bold text-[#ffe6a3] ${
-              compact ? 'px-2 py-1 text-[10px]' : 'px-3 py-1.5 text-xs'
+              compact ? 'px-2 py-1 text-[9px]' : 'px-2.5 py-1 text-[11px]'
             }`}
           >
-            {waitingPlayers.length} {lang === 'id' ? 'Menunggu' : 'Waiting'}
+            {waitingPlayers.length} Wait
           </span>
         )}
+
         {activeHoldemRoom.inviteCode && (
           <button
             type="button"
             onClick={() => void handleCopyInviteLink()}
             title="Copy shareable invite link"
-            className={`sculpt-btn rounded-full font-mono font-bold text-[#74c0fc] ${
-              compact ? 'px-2.5 py-1 text-[10px]' : 'px-3.5 py-1.5 text-xs'
+            className={`poker-console-key rounded-full font-mono font-bold text-[#8fd4ff] ${
+              compact ? 'px-2 py-1 text-[9px]' : 'px-3 py-1.5 text-[11px]'
             }`}
           >
             {activeHoldemRoom.inviteCode}
           </button>
         )}
+
         <div
-          className={`rounded-full bg-[#242d40]/75 border border-white/15 font-bold text-[#dbe6ff] ${
-            compact ? 'px-2.5 py-1 text-[10px]' : 'px-3.5 py-1.5 text-xs'
+          className={`hidden sm:flex items-center rounded-full bg-[#242d40]/65 border border-white/12 font-bold text-[#dbe6ff] ${
+            compact ? 'px-2 py-1 text-[9px]' : 'px-3 py-1.5 text-[11px]'
           }`}
         >
           <span>{state.handNumber > 0 ? `#${state.handNumber}` : 'Lobby'}</span>
@@ -755,18 +772,45 @@ export function HoldemTable() {
             {formatShortChips(state.config.smallBlind)}/{formatShortChips(state.config.bigBlind)}
           </span>
         </div>
+
+        {/* Reference Top-Right Sculpted Door Exit Button */}
+        <button
+          type="button"
+          onClick={() => void leaveRoom()}
+          aria-label={t.leaveTable}
+          title={t.leaveTable}
+          className={`poker-console-key rounded-2xl flex items-center justify-center text-[#eef3ff] ${
+            compact ? 'w-9 h-9' : 'w-11 h-11'
+          }`}
+        >
+          <svg
+            width={compact ? 16 : 19}
+            height={compact ? 16 : 19}
+            viewBox="0 0 24 24"
+            fill="none"
+            stroke="currentColor"
+            strokeWidth="2.1"
+            strokeLinecap="round"
+            strokeLinejoin="round"
+            aria-hidden="true"
+          >
+            <path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4" />
+            <polyline points="16 17 21 12 16 7" />
+            <line x1="21" y1="12" x2="9" y2="12" />
+          </svg>
+        </button>
       </div>
 
-      {/* MAIN OVAL POKER TABLE STAGE */}
+      {/* MAIN OVAL POKER TABLE STAGE (Dedicated clean lane away from left cluster & right bet console!) */}
       <main
-        className={`flex-1 min-h-0 relative flex items-center justify-center safe-area-x ${
+        className={`h-full w-full flex items-center justify-center safe-area-x ${
           compact
             ? isDenseTable
-              ? 'pt-9 pb-2 px-7'
-              : 'pt-7 pb-2 px-6'
+              ? 'pt-9 pb-11 pl-[54px] pr-[184px]'
+              : 'pt-8 pb-11 pl-[56px] pr-[184px]'
             : isDenseTable
-              ? 'pt-14 pb-5 px-14 sm:px-20'
-              : 'pt-12 pb-4 px-10 sm:px-16'
+              ? 'pt-14 pb-16 pl-[96px] pr-[264px]'
+              : 'pt-12 pb-16 pl-[88px] pr-[256px]'
         }`}
       >
         <div
@@ -774,36 +818,25 @@ export function HoldemTable() {
             isSlate ? 'slate-table-rail' : 'emerald-table-rail'
           } ${
             compact
-              ? isDenseTable
-                ? 'max-w-[90vw] rounded-[96px] p-2'
-                : 'max-w-[92vw] rounded-[104px] p-2.5'
-              : 'max-w-[1180px] max-h-[580px] rounded-[240px] p-4 sm:p-6'
+              ? 'max-w-[780px] max-h-[340px] rounded-[110px] p-2.5'
+              : 'max-w-[980px] max-h-[540px] rounded-[235px] p-5 sm:p-6'
           }`}
         >
-          {/* INNER FELT */}
+          {/* INNER MATTE FELT */}
           <div
             className={`relative w-full h-full flex flex-col items-center justify-center text-center ${
               isSlate ? 'slate-table-felt' : 'emerald-table-felt'
-            } ${compact ? 'rounded-[94px] px-6 py-2 gap-1.5' : 'rounded-[218px] px-12 py-5 gap-3'}`}
+            } ${compact ? 'rounded-[98px] px-4 py-1.5 gap-1' : 'rounded-[214px] px-10 py-4 gap-2'}`}
           >
-            {/* Subtle Felt Header */}
-            <p
-              className={`absolute top-2.5 left-1/2 -translate-x-1/2 font-bold uppercase tracking-widest text-white/45 pointer-events-none whitespace-nowrap ${
-                compact ? 'text-[8px]' : 'text-[10px]'
-              }`}
-            >
-              {activeHoldemRoom.name} • NL HOLD&apos;EM
-            </p>
-
-            {/* Smooth FLOP / TURN / RIVER Street Callout Pill */}
+            {/* Smooth FLOP / TURN / RIVER Callout */}
             {streetBanner && !isCountingDown && (
               <div
                 key={streetBanner.key}
                 className={`pointer-events-none absolute left-1/2 -translate-x-1/2 z-30 animate-combo-burst ${
-                  compact ? 'top-5' : 'top-8'
+                  compact ? 'top-2' : 'top-5'
                 }`}
               >
-                <span className="inline-block px-3.5 py-0.5 rounded-full bg-[#243047]/90 border border-[#98f0e0]/60 text-[#98f0e0] text-[10px] sm:text-xs font-black tracking-[0.2em] shadow-lg">
+                <span className="inline-block px-3 py-0.5 rounded-full bg-[#243047]/90 border border-[#98f0e0]/60 text-[#98f0e0] text-[10px] sm:text-xs font-black tracking-[0.2em] shadow-lg">
                   {streetBanner.label}
                 </span>
               </div>
@@ -811,7 +844,7 @@ export function HoldemTable() {
 
             {/* Countdown Overlay */}
             {isCountingDown && (
-              <div className="absolute inset-0 z-30 glass-panel rounded-[inherit] flex flex-col items-center justify-center gap-1.5">
+              <div className="absolute inset-0 z-30 glass-panel rounded-[inherit] flex flex-col items-center justify-center gap-1">
                 <span className="text-xs font-extrabold uppercase tracking-widest text-[#74c0fc]">
                   {lang === 'id' ? 'Bersiap' : 'Dealing In'}
                 </span>
@@ -833,7 +866,7 @@ export function HoldemTable() {
                       type="button"
                       onClick={() => setShowInviteModal(true)}
                       className={`sculpt-btn rounded-full font-bold text-[#98f0e0] ${
-                        compact ? 'min-h-[28px] px-3 text-[10px]' : 'min-h-[38px] px-4 text-xs'
+                        compact ? 'min-h-[26px] px-2.5 text-[10px]' : 'min-h-[36px] px-4 text-xs'
                       }`}
                     >
                       + {lang === 'id' ? 'Undang' : 'Invite'}
@@ -843,7 +876,7 @@ export function HoldemTable() {
                         type="button"
                         onClick={() => void handleCopyInviteLink()}
                         className={`sculpt-btn rounded-full font-bold text-[#74c0fc] ${
-                          compact ? 'min-h-[28px] px-3 text-[10px]' : 'min-h-[38px] px-4 text-xs'
+                          compact ? 'min-h-[26px] px-2.5 text-[10px]' : 'min-h-[36px] px-4 text-xs'
                         }`}
                       >
                         {lang === 'id' ? 'Salin Link' : 'Copy Link'}
@@ -855,7 +888,7 @@ export function HoldemTable() {
                         disabled={isCountingDown}
                         onClick={() => void fillBots('medium')}
                         className={`sculpt-btn rounded-full font-bold text-white disabled:opacity-40 ${
-                          compact ? 'min-h-[28px] px-3 text-[10px]' : 'min-h-[38px] px-4 text-xs'
+                          compact ? 'min-h-[26px] px-2.5 text-[10px]' : 'min-h-[36px] px-4 text-xs'
                         }`}
                       >
                         {t.fillBots}
@@ -867,7 +900,7 @@ export function HoldemTable() {
                       disabled={isCountingDown}
                       onClick={() => void startRoom()}
                       className={`ref-cta-btn rounded-full font-extrabold uppercase disabled:opacity-40 ${
-                        compact ? 'min-h-[28px] px-4 text-[10px]' : 'min-h-[38px] px-5 text-xs'
+                        compact ? 'min-h-[26px] px-3.5 text-[10px]' : 'min-h-[36px] px-5 text-xs'
                       }`}
                     >
                       {t.startGame}
@@ -882,35 +915,30 @@ export function HoldemTable() {
                 )}
               </div>
             ) : (
-              <>
-                {/* TOTAL POT & SIDE POTS DISPLAY */}
-                <div className="flex flex-col items-center gap-1">
-                  <div
-                    className={`inline-flex items-center gap-1.5 rounded-full bg-[#1e2739]/80 border border-[#ffe399]/40 shadow-inner ${
-                      compact ? 'px-3 py-0.5 text-[11px]' : 'px-4 py-1 text-sm'
+              /* ACTIVE POKER FELT: Minimalist TOTAL POT + 5 Community Cards + My Hole Cards INSIDE Bottom Felt */
+              <div
+                className={`flex flex-col items-center justify-center ${
+                  compact ? '-mt-5 gap-1' : '-mt-7 gap-2'
+                }`}
+              >
+                {/* Reference-style Clean TOTAL POT Label */}
+                <div className="flex flex-col items-center gap-0.5">
+                  <p
+                    className={`font-bold uppercase tracking-[0.14em] text-[#c7d6f2]/80 ${
+                      compact ? 'text-[9px]' : 'text-xs'
                     }`}
                   >
-                    <img
-                      src="/icons/chip-gold.png"
-                      alt=""
-                      width={512}
-                      height={512}
-                      className={compact ? 'w-4 h-4 object-contain' : 'w-5 h-5 object-contain'}
-                    />
-                    <span className="text-[10px] uppercase tracking-wider text-white/65 font-bold">
-                      POT
-                    </span>
-                    <span className="font-black tabular-nums text-[#ffe6a3]">
+                    TOTAL POT :{' '}
+                    <span className="text-[#8be8e5] font-black tabular-nums">
                       {state.totalPot.toLocaleString()}
                     </span>
-                  </div>
-
+                  </p>
                   {state.pots.length > 1 && (
                     <div className="flex items-center justify-center flex-wrap gap-1">
                       {state.pots.map((p, idx) => (
                         <span
                           key={idx}
-                          className="px-2 py-0.5 rounded-full bg-black/30 border border-white/15 text-[9px] font-bold text-[#cfe0ff] tabular-nums"
+                          className="px-2 py-[2px] rounded-full bg-black/25 border border-white/12 text-[8px] font-bold text-[#cfe0ff] tabular-nums"
                         >
                           {idx === 0 ? 'Main' : `Side ${idx}`}: {formatShortChips(p.amount)}
                         </span>
@@ -919,7 +947,7 @@ export function HoldemTable() {
                   )}
                 </div>
 
-                {/* 5 COMMUNITY CARD SLOTS (Smooth 3D Flop / Turn / River Flip Reveal!) */}
+                {/* 5 COMMUNITY CARDS (3D Flop / Turn / River Flip!) */}
                 <div
                   className={`poker-perspective flex items-center justify-center ${
                     ultraCompact ? 'gap-1' : compact ? 'gap-1.5' : 'gap-2.5'
@@ -931,7 +959,7 @@ export function HoldemTable() {
                       return (
                         <div
                           key={`slot-${slotIdx}`}
-                          className={`border border-dashed border-white/15 bg-black/15 ${emptyBoardSlotClass}`}
+                          className={`border border-dashed border-white/14 bg-[#2c374c]/40 ${emptyBoardSlotClass}`}
                         />
                       );
                     }
@@ -959,47 +987,124 @@ export function HoldemTable() {
                     );
                   })}
                 </div>
+              </div>
+            )}
 
-                {/* SHOWDOWN RESULT STRIP */}
-                {state.phase === 'SHOWDOWN' && state.lastResult && (
-                  <div
-                    className={`glass-panel rounded-2xl border border-[#63e6be]/50 flex items-center justify-between gap-2.5 animate-show-reveal ${
-                      compact ? 'px-3 py-1.5 max-w-[360px]' : 'px-4 py-2 max-w-lg'
-                    }`}
-                  >
-                    <div className="text-left min-w-0">
-                      <p className={`font-black text-[#98f0e0] truncate ${compact ? 'text-[11px]' : 'text-xs'}`}>
-                        {state.lastResult.pots
-                          .map((p) => {
-                            const names = p.winnerSeats
-                              .map((si) => state.seats[si]?.displayName ?? '')
-                              .join(' & ');
-                            return `${names} +${p.amount.toLocaleString()}`;
-                          })
-                          .join(' • ')}
-                      </p>
-                      <p className="text-[10px] text-[#dce6fa] truncate">
-                        {state.lastResult.wonByFold
-                          ? lang === 'id'
-                            ? 'Semua lawan Fold'
-                            : 'Everyone else folded'
-                          : state.lastResult.pots[0]?.handLabel ?? 'Showdown'}
-                        {lastXpGain && Date.now() - lastXpGain.ts < 15_000 && !isWaitingSpectator
-                          ? ` • +${lastXpGain.delta} EXP`
-                          : ''}
-                      </p>
-                    </div>
-                    <button
-                      type="button"
-                      data-sfx="enter_game"
-                      onClick={() => void holdemNextHand()}
-                      className="ref-cta-btn-sm min-h-[28px] px-3 rounded-full text-[10px] font-extrabold uppercase shrink-0"
+            {/* SHOWDOWN RESULT STRIP (Floating cleanly above the board so community & hole cards never shift or collide) */}
+            {state.phase === 'SHOWDOWN' && state.lastResult && !isCountingDown && (
+              <div
+                className={`absolute left-1/2 -translate-x-1/2 glass-panel rounded-2xl border border-[#63e6be]/55 flex items-center justify-between gap-2 animate-show-reveal z-30 shadow-xl ${
+                  compact ? 'top-1.5 px-2.5 py-1 max-w-[300px]' : 'top-4 px-3.5 py-1.5 max-w-md'
+                }`}
+              >
+                <div className="text-left min-w-0">
+                  <p className={`font-black text-[#98f0e0] truncate ${compact ? 'text-[10px]' : 'text-xs'}`}>
+                    {state.lastResult.pots
+                      .map((p) => {
+                        const names = p.winnerSeats
+                          .map((si) => state.seats[si]?.displayName ?? '')
+                          .join(' & ');
+                        return `${names} +${p.amount.toLocaleString()}`;
+                      })
+                      .join(' • ')}
+                  </p>
+                  <p className="text-[9px] text-[#dce6fa] truncate">
+                    {state.lastResult.wonByFold
+                      ? lang === 'id'
+                        ? 'Semua lawan Fold'
+                        : 'Everyone else folded'
+                      : state.lastResult.pots[0]?.handLabel ?? 'Showdown'}
+                    {lastXpGain && Date.now() - lastXpGain.ts < 15_000 && !isWaitingSpectator
+                      ? ` • +${lastXpGain.delta} EXP`
+                      : ''}
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  data-sfx="enter_game"
+                  onClick={() => void holdemNextHand()}
+                  className="ref-cta-btn-sm min-h-[26px] px-2.5 rounded-full text-[9px] font-extrabold uppercase shrink-0"
+                >
+                  {lang === 'id' ? 'Lanjut' : 'Next'}
+                </button>
+              </div>
+            )}
+
+            {/* PLAYER'S OWN 2 HOLE CARDS + DEALER COIN + STREET BET CHIP INSIDE BOTTOM FELT (Reference Seat 1!) */}
+            {!isWaitingSpectator && mySeat && state.phase !== 'WAITING' && (
+              <div
+                className={`absolute left-1/2 -translate-x-1/2 flex items-end justify-center gap-2 z-20 ${
+                  compact ? 'bottom-3' : 'bottom-6 gap-3'
+                }`}
+              >
+                {/* Left of My Cards: Warm Peach Dealer Coin 'D' / Blind Pill */}
+                <div className="flex flex-col items-center gap-1 pb-1">
+                  {mySeatIdx !== null && state.dealerSeat === mySeatIdx && state.handNumber > 0 && (
+                    <span
+                      title="Dealer Button"
+                      className={`poker-dealer-coin rounded-full font-black flex items-center justify-center ${
+                        compact ? 'w-5 h-5 text-[9px]' : 'w-7 h-7 text-xs'
+                      }`}
                     >
-                      {lang === 'id' ? 'Lanjut' : 'Next Hand'}
-                    </button>
+                      D
+                    </span>
+                  )}
+                  {mySeatIdx !== null &&
+                    (state.smallBlindSeat === mySeatIdx || state.bigBlindSeat === mySeatIdx) &&
+                    state.handNumber > 0 && (
+                      <span className="px-1.5 py-0.5 rounded-full bg-[#7c6ef0]/80 border border-white/25 text-white text-[8px] font-black shadow">
+                        {state.smallBlindSeat === mySeatIdx ? 'SB' : 'BB'}
+                      </span>
+                    )}
+                </div>
+
+                {/* My 2 Hole Cards with 3D Flip Deal Animation */}
+                {state.myHoleCards.length === 2 && (
+                  <div className="poker-perspective flex flex-col items-center gap-0.5">
+                    {state.myBestHand && !mySeat.hasFolded && (
+                      <span
+                        title={state.myBestHand.label}
+                        className={`rounded-full bg-[#242e42]/90 border border-[#63e6be]/50 font-bold text-[#98f0e0] truncate shadow ${
+                          compact
+                            ? 'px-2 py-[2px] text-[8px] max-w-[100px]'
+                            : 'px-2.5 py-0.5 text-[10px] max-w-[180px]'
+                        }`}
+                      >
+                        {compact ? state.myBestHand.label.split(' (')[0] : state.myBestHand.label}
+                      </span>
+                    )}
+                    <div
+                      className={`flex items-end ${compact ? 'gap-1' : 'gap-1.5'} ${
+                        mySeat.hasFolded ? 'opacity-45 grayscale-[45%]' : ''
+                      }`}
+                    >
+                      {state.myHoleCards.map((cid, idx) => (
+                        <div
+                          key={`${state.handNumber}-hole-${idx}-${cid}`}
+                          style={{ animationDelay: `${220 + idx * 170}ms` }}
+                          className={`animate-poker-hole-deal rounded-xl ${
+                            winningCardSet.has(cid) ? 'ring-2 ring-[#63e6be] -translate-y-1' : ''
+                          }`}
+                        >
+                          <PlayingCard
+                            cardId={cid}
+                            size={myHoleCardSize}
+                            cardStyle={cardStyle}
+                            fourColor={fourColorDeck}
+                          />
+                        </div>
+                      ))}
+                    </div>
                   </div>
                 )}
-              </>
+
+                {/* Right of My Cards: My Street Bet Chip Stack (Reference: "350 [chip]") */}
+                {mySeat.currentBet > 0 && (
+                  <div className="pb-1">
+                    <BetChipBadge amount={mySeat.currentBet} compact={compact} />
+                  </div>
+                )}
+              </div>
             )}
           </div>
 
@@ -1007,7 +1112,7 @@ export function HoldemTable() {
           {isDealing && !isCountingDown && (
             <HoldemDealingOverlay
               targets={[
-                ...(mySeatIdx !== null ? [{ x: 50, y: 94 }] : []),
+                ...(mySeatIdx !== null ? [{ x: 50, y: 98 }] : []),
                 ...opponentSeats.map((_, idx) => getOpponentSeatPosition(opponentSeats.length, idx)),
               ]}
             />
@@ -1023,7 +1128,86 @@ export function HoldemTable() {
             />
           )}
 
-          {/* OPPONENT SEATS AROUND OVAL RIM */}
+          {/* MY AVATAR ORB PERCHED ON BOTTOM CENTER OF THE OVAL RAIL (Reference Seat 1!) */}
+          {!isWaitingSpectator && mySeat && (
+            <div className="absolute left-1/2 -translate-x-1/2 top-[99%] -translate-y-1/2 z-30 flex flex-col items-center">
+              <button
+                type="button"
+                onClick={() => setShowMyProfile(true)}
+                title={lang === 'id' ? 'Lihat Profil Saya' : 'View My Profile'}
+                className={`relative rounded-full bg-[#2a354b] border-2 flex items-center justify-center font-black text-white shadow-xl transition-transform hover:scale-105 ${
+                  compact ? 'w-10 h-10 text-xs' : 'w-14 h-14 text-sm'
+                } ${
+                  mySeatIdx !== null && winnerSeatSet.has(mySeatIdx)
+                    ? 'border-[#63e6be] ring-2 ring-[#63e6be]'
+                    : isMyTurn
+                      ? 'border-[#8cf0e4] ring-2 ring-[#6cbcf2]'
+                      : mySeat.hasFolded
+                        ? 'border-white/25 opacity-60'
+                        : 'border-white/80'
+                }`}
+              >
+                <span>{mySeat.avatar}</span>
+                {mySeat.hasFolded ? (
+                  <span className="poker-ribbon-blue absolute -bottom-2 px-2 py-[2px] rounded-full text-[8px] font-black tracking-wider">
+                    FOLD
+                  </span>
+                ) : mySeat.isSittingOut ? (
+                  <span className="poker-ribbon-gold absolute -bottom-2 px-2 py-[2px] rounded-full text-[7px] font-black tracking-wider whitespace-nowrap">
+                    SIT OUT
+                  </span>
+                ) : mySeat.isAllIn ? (
+                  <span className="poker-ribbon-pink absolute -bottom-2 px-2 py-[2px] rounded-full text-[8px] font-black tracking-wider whitespace-nowrap">
+                    ALL-IN
+                  </span>
+                ) : null}
+              </button>
+              <span className="mt-2 text-[9px] font-bold text-white/75 whitespace-nowrap">
+                {mySeat.displayName}
+              </span>
+            </div>
+          )}
+
+          {/* CIRCULAR GRADIENT COUNTDOWN TIMER RING BESIDE SEAT 1 (Reference "00" ring!) */}
+          {!isWaitingSpectator && mySeat && (
+            <div
+              className={`absolute z-30 flex items-center gap-1.5 ${
+                compact ? 'left-[22%] bottom-[-24px]' : 'left-[26%] bottom-[-32px]'
+              }`}
+            >
+              {isMyTurn && state.turnDeadline ? (
+                <div className="rounded-full bg-[#242e42]/80 p-0.5 shadow-lg">
+                  <TurnGauge
+                    deadline={state.turnDeadline}
+                    totalMs={state.config.turnTimeoutMs}
+                    variant="ring"
+                    size={compact ? 38 : 50}
+                  />
+                </div>
+              ) : (
+                <div
+                  className={`rounded-full bg-[#2c374e]/75 border border-white/15 flex items-center justify-center font-extrabold text-white/45 tabular-nums ${
+                    compact ? 'w-9 h-9 text-[10px]' : 'w-12 h-12 text-xs'
+                  }`}
+                >
+                  00
+                </div>
+              )}
+
+              {isMyTurn && mySeat.timeBankRemainingMs > 0 && (
+                <button
+                  type="button"
+                  onClick={() => void holdemUseTimeBank()}
+                  title={`Time Bank (+${Math.ceil(mySeat.timeBankRemainingMs / 1000)}s, Key: T)`}
+                  className="poker-console-key rounded-full px-2 py-1 text-[9px] font-black text-[#ffe6a3]"
+                >
+                  +{Math.ceil(mySeat.timeBankRemainingMs / 1000)}s
+                </button>
+              )}
+            </div>
+          )}
+
+          {/* OPPONENT SEATS PERCHED AROUND OVAL RAIL */}
           {opponentSeats.map((seat, idx) => {
             const coords = getOpponentSeatPosition(opponentSeats.length, idx);
             const isActive =
@@ -1044,6 +1228,8 @@ export function HoldemTable() {
               >
                 <PokerSeatOrb
                   seat={seat}
+                  seatNumber={seat.seatIndex + 1}
+                  coords={coords}
                   compact={compact}
                   dense={isDenseTable}
                   isActive={isActive}
@@ -1075,382 +1261,299 @@ export function HoldemTable() {
         </div>
       </main>
 
-      {/* BOTTOM POKER DOCK */}
-      <footer
-        className={`relative shrink-0 safe-area-x safe-area-b flex items-end justify-between gap-2 ${
-          compact ? 'pb-1.5 pt-0.5' : 'px-4 pb-3 pt-1'
+      {/* BOTTOM-LEFT HUD (Reference UI: Chat Orb + Recessed Chip Vault + Claymorphic Mint '+' Top-Up) */}
+      <div
+        className={`fixed z-30 flex items-center gap-2 ${
+          compact ? 'bottom-2 left-2' : 'bottom-3.5 left-4 gap-3'
         }`}
       >
-        {/* LEFT: Chat + My Avatar + My 2 Hole Cards + Sit Out / Top-Up */}
-        <div className="flex items-end gap-2 min-w-0">
-          <button
-            type="button"
-            onClick={() => setChatOpen((o) => !o)}
-            aria-label="Table Chat"
-            className={`sculpt-btn relative rounded-full flex items-center justify-center text-[#eef3ff] shrink-0 ${
-              compact ? 'w-9 h-9' : 'w-11 h-11'
+        <button
+          type="button"
+          onClick={() => setChatOpen((o) => !o)}
+          aria-label="Table Chat"
+          className={`poker-console-key relative rounded-2xl flex items-center justify-center text-[#eef3ff] shrink-0 ${
+            compact ? 'w-9 h-9' : 'w-11 h-11'
+          }`}
+        >
+          <svg
+            width={compact ? 16 : 20}
+            height={compact ? 16 : 20}
+            viewBox="0 0 24 24"
+            fill="none"
+            stroke="currentColor"
+            strokeWidth="2.1"
+            strokeLinecap="round"
+            strokeLinejoin="round"
+            aria-hidden="true"
+          >
+            <path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z" />
+          </svg>
+          {visibleChatMessages.length > 0 && (
+            <span className="absolute -top-1 -right-1 min-w-[15px] h-[15px] px-1 rounded-full bg-[#f06595] text-white text-[8px] font-black flex items-center justify-center">
+              {visibleChatMessages.length}
+            </span>
+          )}
+        </button>
+
+        {/* Reference Chip Stack Pill with Attached Claymorphic '+' Top-Up Button */}
+        <div
+          className={`flex items-center rounded-2xl bg-[#273247]/78 border border-white/14 shadow-lg overflow-hidden ${
+            compact ? 'h-9 pl-2' : 'h-11 pl-3'
+          }`}
+        >
+          <img
+            src="/icons/chip-gold.png"
+            alt=""
+            width={512}
+            height={512}
+            className={compact ? 'w-5 h-5 object-contain mr-1.5' : 'w-6 h-6 object-contain mr-2'}
+          />
+          <span
+            className={`font-black tabular-nums text-white pr-2.5 ${
+              compact ? 'text-xs' : 'text-sm'
             }`}
           >
-            <svg
-              width={compact ? 15 : 19}
-              height={compact ? 15 : 19}
-              viewBox="0 0 24 24"
-              fill="none"
-              stroke="currentColor"
-              strokeWidth="2.1"
-              strokeLinecap="round"
-              strokeLinejoin="round"
-              aria-hidden="true"
-            >
-              <path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z" />
-            </svg>
-            {visibleChatMessages.length > 0 && (
-              <span className="absolute -top-0.5 -right-0.5 min-w-[16px] h-4 px-1 rounded-full bg-[#f06595] text-white text-[9px] font-black flex items-center justify-center">
-                {visibleChatMessages.length}
-              </span>
-            )}
-          </button>
-
-          {/* My Profile Orb & Stack */}
-          <div className="flex items-center gap-2 shrink-0">
+            {mySeat ? mySeat.stack.toLocaleString() : user.chips.toLocaleString()}
+          </span>
+          {!isWaitingSpectator && (
             <button
               type="button"
-              onClick={() => setShowMyProfile(true)}
-              className="relative shrink-0 rounded-full hover:ring-2 hover:ring-[#74c0fc]/80"
-            >
-              {isMyTurn && state.turnDeadline ? (
-                <TurnGauge
-                  deadline={state.turnDeadline}
-                  totalMs={state.config.turnTimeoutMs}
-                  variant="ring"
-                  size={compact ? 38 : 48}
-                />
-              ) : (
-                <div
-                  className={`rounded-full bg-[#2a354b] border-2 flex items-center justify-center font-extrabold text-[#dbe6ff] shadow-md ${
-                    compact ? 'w-9 h-9 text-[11px]' : 'w-12 h-12 text-xs'
-                  } ${
-                    mySeatIdx !== null && winnerSeatSet.has(mySeatIdx)
-                      ? 'border-[#63e6be] ring-2 ring-[#63e6be]/60'
-                      : mySeat?.hasFolded
-                        ? 'border-white/15 opacity-60'
-                        : 'border-white/25'
-                  }`}
-                >
-                  {mySeat?.avatar ?? user.avatar}
-                </div>
-              )}
-              {mySeatIdx !== null && state.dealerSeat === mySeatIdx && state.handNumber > 0 && (
-                <span className="absolute -top-1 -right-1 w-4 h-4 rounded-full bg-[#ffe399] text-[#1c1606] text-[9px] font-black flex items-center justify-center shadow">
-                  D
-                </span>
-              )}
-              {mySeat?.isSittingOut && (
-                <span className="absolute -bottom-1.5 left-1/2 -translate-x-1/2 px-1.5 py-0.2 rounded-full bg-[#f59f00] text-[#1d1404] text-[7px] font-black whitespace-nowrap">
-                  SIT OUT
-                </span>
-              )}
-            </button>
-
-            <div className={`leading-tight ${compact ? 'text-[10px]' : 'text-xs'}`}>
-              <p className="font-extrabold text-white truncate max-w-[100px] sm:max-w-[130px] flex items-center gap-1">
-                <span className="truncate">{mySeat?.displayName ?? user.displayName}</span>
-                {mySeatIdx !== null && state.smallBlindSeat === mySeatIdx && state.handNumber > 0 && (
-                  <span className="px-1 rounded bg-[#74c0fc]/25 text-[#98d8ff] text-[8px] font-black">
-                    SB
-                  </span>
-                )}
-                {mySeatIdx !== null && state.bigBlindSeat === mySeatIdx && state.handNumber > 0 && (
-                  <span className="px-1 rounded bg-[#ffe399]/25 text-[#ffe6a3] text-[8px] font-black">
-                    BB
-                  </span>
-                )}
-              </p>
-              <p className="text-[#ffe6a3] font-black tabular-nums">
-                {mySeat ? mySeat.stack.toLocaleString() : user.chips.toLocaleString()}
-              </p>
-              {mySeat && mySeat.currentBet > 0 && (
-                <p className="text-[9px] text-[#98f0e0] font-bold tabular-nums">
-                  Bet: {formatShortChips(mySeat.currentBet)}
-                </p>
-              )}
-            </div>
-          </div>
-
-          {/* My 2 Hole Cards (with smooth 3D Deal Flip!) + Live Hand Label */}
-          {!isWaitingSpectator && state.myHoleCards.length === 2 && (
-            <div className="poker-perspective flex items-end gap-1.5 pl-1">
-              <div
-                className={`flex items-end -space-x-2 ${mySeat?.hasFolded ? 'opacity-45 grayscale-[40%]' : ''}`}
-              >
-                {state.myHoleCards.map((cid, idx) => (
-                  <div
-                    key={`${state.handNumber}-hole-${idx}-${cid}`}
-                    style={{ animationDelay: `${220 + idx * 170}ms` }}
-                    className={`animate-poker-hole-deal rounded-xl ${
-                      winningCardSet.has(cid) ? 'ring-2 ring-[#63e6be] -translate-y-1' : ''
-                    }`}
-                  >
-                    <PlayingCard
-                      cardId={cid}
-                      size={boardCardSize}
-                      cardStyle={cardStyle}
-                      fourColor={fourColorDeck}
-                    />
-                  </div>
-                ))}
-              </div>
-              {state.myBestHand && !mySeat?.hasFolded && (
-                <span
-                  title={state.myBestHand.label}
-                  className={`rounded-full bg-[#242e42]/90 border border-[#63e6be]/50 font-bold text-[#98f0e0] truncate ${
-                    compact
-                      ? 'px-2 py-0.5 text-[9px] max-w-[92px]'
-                      : 'px-2.5 py-1 text-[11px] max-w-[190px]'
-                  }`}
-                >
-                  {compact ? state.myBestHand.label.split(' (')[0] : state.myBestHand.label}
-                </span>
-              )}
-            </div>
-          )}
-
-          {/* Sit Out & Top-Up Quick Pills on Wide Desktop (also always available in Settings Menu on mobile/tablet) */}
-          {!isWaitingSpectator && mySeat && (
-            <div className="hidden lg:flex items-center gap-1 pl-1">
-              <button
-                type="button"
-                onClick={() => void holdemSitOut(!mySeat.isSittingOut)}
-                className={`sculpt-btn rounded-xl font-bold ${
-                  compact ? 'min-h-[26px] px-2 text-[9px]' : 'min-h-[32px] px-2.5 text-[11px]'
-                } ${mySeat.isSittingOut ? 'text-[#ffe6a3] ring-1 ring-[#ffe399]/70' : 'text-white/75'}`}
-              >
-                {mySeat.isSittingOut
+              onClick={openTopUpModal}
+              disabled={!canTopUpNow}
+              title={
+                canTopUpNow
                   ? lang === 'id'
-                    ? 'Ikut Main'
-                    : 'Sit In'
+                    ? 'Top Up Stack Meja'
+                    : 'Top Up Table Stack'
                   : lang === 'id'
-                    ? 'Sit Out'
-                    : 'Sit Out'}
-              </button>
-              <button
-                type="button"
-                disabled={!canTopUpNow}
-                onClick={openTopUpModal}
-                className={`sculpt-btn rounded-xl font-bold text-[#98f0e0] disabled:opacity-35 ${
-                  compact ? 'min-h-[26px] px-2 text-[9px]' : 'min-h-[32px] px-2.5 text-[11px]'
-                }`}
-              >
-                +Top Up
-              </button>
-            </div>
+                    ? 'Top-up tersedia antar hand atau setelah Fold'
+                    : 'Top-up available between hands or after folding'
+              }
+              className={`ref-cta-btn-sm h-full flex items-center justify-center font-black disabled:opacity-40 ${
+                compact ? 'w-8 text-base rounded-r-xl' : 'w-10 text-lg rounded-r-xl'
+              }`}
+            >
+              +
+            </button>
           )}
         </div>
+      </div>
 
-        {/* RIGHT: WAITING Banner OR Busted Top-Up Prompt OR Betting Controls */}
+      {/* BOTTOM-RIGHT SCULPTED POKER BETTING CONSOLE (Reference UI: Bet Box + Rainbow Slider + MIN/1/2/POT/MAX + Fold/CHECK/CALL/Raise!) */}
+      <div
+        className={`fixed z-30 flex flex-col items-end ${
+          compact ? 'bottom-2 right-2 w-[174px] gap-1.5' : 'bottom-3.5 right-4 w-[248px] gap-2'
+        }`}
+      >
         {isWaitingSpectator ? (
-          <div className="glass-panel rounded-2xl px-3.5 py-2 flex items-center gap-2.5 max-w-md">
-            <span className="px-2 py-0.5 rounded-full bg-[#ffe399]/20 border border-[#ffe399]/60 text-[#ffe6a3] text-[10px] font-black">
+          <div className="poker-console-box rounded-2xl p-3 w-full space-y-1.5 text-center">
+            <span className="inline-block px-2.5 py-0.5 rounded-full bg-[#ffe399]/20 border border-[#ffe399]/60 text-[#ffe6a3] text-[10px] font-black">
               WAITING
             </span>
-            <p className="text-[11px] text-[#e6eeff] font-semibold">
+            <p className="text-[11px] text-[#e6eeff] font-semibold leading-snug">
               {lang === 'id'
                 ? 'Hand berlangsung — kamu otomatis duduk di hand berikutnya.'
-                : 'Hand in progress — you will be seated on the next hand.'}
+                : 'Hand in progress — seated automatically next hand.'}
             </p>
           </div>
         ) : mySeat && mySeat.stack === 0 && (state.phase === 'WAITING' || state.phase === 'SHOWDOWN') ? (
-          <div className="glass-panel rounded-2xl px-3.5 py-2 flex items-center gap-2.5">
-            <span className="text-xs font-bold text-[#ffb8cb]">
+          <div className="poker-console-box rounded-2xl p-3 w-full space-y-2 text-center">
+            <p className="text-xs font-bold text-[#ffb8cb]">
               {lang === 'id' ? 'Chip meja habis!' : 'Out of table chips!'}
-            </span>
+            </p>
             {canTopUpNow && (
               <button
                 type="button"
                 onClick={openTopUpModal}
-                className="ref-cta-btn-sm min-h-[30px] px-3.5 rounded-full text-xs font-extrabold uppercase"
+                className="w-full ref-cta-btn-sm min-h-[34px] rounded-xl text-xs font-extrabold uppercase"
               >
                 {lang === 'id' ? 'Top Up Stack' : 'Rebuy / Top Up'}
               </button>
             )}
           </div>
-        ) : isMyTurn && legal ? (
-          <div className={`flex flex-col items-end shrink-0 ${compact ? 'gap-1' : 'gap-1.5'}`}>
-            {/* Clear Glowing YOUR TURN Indicator + Bet/Raise Quick Presets & Slider */}
-            <div className="flex items-center justify-end gap-1.5 flex-wrap">
-              <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-[#63e6be]/20 border border-[#63e6be]/75 text-[#98f0e0] text-[10px] font-black uppercase tracking-wider animate-pulse">
+        ) : (
+          <>
+            {/* Status pill above console when waiting for another seat OR glowing YOUR TURN */}
+            {isMyTurn ? (
+              <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-[#63e6be]/20 border border-[#63e6be]/75 text-[#98f0e0] text-[9px] font-black uppercase tracking-wider animate-pulse">
                 <span className="w-1.5 h-1.5 rounded-full bg-[#63e6be]" />
                 {lang === 'id' ? 'Giliran Kamu' : 'Your Turn'}
               </span>
-
-              {(legal.canBet || legal.canRaise) && (
-                <div className="glass-panel rounded-2xl px-2.5 py-1 flex items-center gap-2 flex-wrap justify-end">
-                  <div className="flex items-center gap-1">
-                    <button
-                      type="button"
-                      onClick={() => applyQuickBet(legal.minBetOrRaiseTo)}
-                      className="sculpt-btn rounded-lg px-2 py-0.5 text-[10px] font-bold text-white/85"
-                    >
-                      Min
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => applyQuickBet(potHalf)}
-                      className="sculpt-btn rounded-lg px-2 py-0.5 text-[10px] font-bold text-[#98f0e0]"
-                    >
-                      ½ Pot
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => applyQuickBet(potFull)}
-                      className="sculpt-btn rounded-lg px-2 py-0.5 text-[10px] font-bold text-[#74c0fc]"
-                    >
-                      Pot
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => applyQuickBet(legal.maxBetOrRaiseTo)}
-                      className="sculpt-btn rounded-lg px-2 py-0.5 text-[10px] font-bold text-[#ffe6a3]"
-                    >
-                      All-In
-                    </button>
-                  </div>
-
-                  {legal.maxBetOrRaiseTo > legal.minBetOrRaiseTo && (
-                    <div className="flex items-center gap-1.5">
-                      <input
-                        type="range"
-                        min={legal.minBetOrRaiseTo}
-                        max={legal.maxBetOrRaiseTo}
-                        step={Math.max(10, state.config.smallBlind)}
-                        value={betAmount}
-                        onChange={(e) => setBetAmount(Number(e.target.value))}
-                        aria-label="Bet amount"
-                        className={`accent-[#63e6be] cursor-pointer ${compact ? 'w-20' : 'w-28'}`}
-                      />
-                      <span className="text-[11px] font-black tabular-nums text-[#ffe6a3] min-w-[44px] text-right">
-                        {formatShortChips(betAmount)}
-                      </span>
-                    </div>
-                  )}
-                </div>
-              )}
-            </div>
-
-            {/* Primary Poker Action Buttons: Fold / Check-Call / Bet-Raise-AllIn / +Time */}
-            <div className="flex items-center gap-1.5 rounded-2xl p-1 animate-poker-turn-pulse">
-              {mySeat && mySeat.timeBankRemainingMs > 0 && (
-                <button
-                  type="button"
-                  onClick={() => void holdemUseTimeBank()}
-                  title={`Time Bank: ${Math.ceil(mySeat.timeBankRemainingMs / 1000)}s left (Key: T)`}
-                  className={`sculpt-btn rounded-2xl font-bold text-[#ffe6a3] ${
-                    compact ? 'min-h-[32px] px-2 text-[10px]' : 'min-h-[42px] px-3 text-xs'
-                  }`}
-                >
-                  +{Math.ceil(mySeat.timeBankRemainingMs / 1000)}s
-                </button>
-              )}
-
-              <button
-                type="button"
-                data-sfx="none"
-                disabled={submitting || !legal.canFold}
-                onClick={() => void doAction('fold')}
-                className={`sculpt-btn-pink rounded-2xl font-black text-white disabled:opacity-35 ${
-                  compact ? 'min-h-[32px] px-3 text-xs' : 'min-h-[42px] px-5 text-sm'
-                }`}
-              >
-                Fold{!compact && <kbd className="ml-1.5 text-[10px] opacity-70 font-mono">F</kbd>}
-              </button>
-
-              {legal.canCheck ? (
-                <button
-                  type="button"
-                  data-sfx="none"
-                  disabled={submitting}
-                  onClick={() => void doAction('check')}
-                  className={`sculpt-btn rounded-2xl font-black text-[#e8f4ff] disabled:opacity-35 ${
-                    compact ? 'min-h-[32px] px-3.5 text-xs' : 'min-h-[42px] px-5 text-sm'
-                  }`}
-                >
-                  Check{!compact && <kbd className="ml-1.5 text-[10px] opacity-65 font-mono">C</kbd>}
-                </button>
-              ) : (
-                <button
-                  type="button"
-                  data-sfx="none"
-                  disabled={submitting || !legal.canCall}
-                  onClick={() => void doAction('call')}
-                  className={`sculpt-btn rounded-2xl font-black text-[#98f0e0] disabled:opacity-35 ${
-                    compact ? 'min-h-[32px] px-3 text-xs' : 'min-h-[42px] px-5 text-sm'
-                  }`}
-                >
-                  Call {formatShortChips(legal.callAmount)}
-                  {!compact && <kbd className="ml-1.5 text-[10px] opacity-65 font-mono">C</kbd>}
-                </button>
-              )}
-
-              {(legal.canBet || legal.canRaise || legal.canAllIn) && (
-                <button
-                  type="button"
-                  data-sfx="none"
-                  disabled={submitting}
-                  onClick={() => {
-                    if (betAmount >= legal.maxBetOrRaiseTo && legal.canAllIn) {
-                      void doAction('all_in');
-                    } else if (legal.canBet) {
-                      void doAction('bet', betAmount);
-                    } else if (legal.canRaise) {
-                      void doAction('raise', betAmount);
-                    } else if (legal.canAllIn) {
-                      void doAction('all_in');
-                    }
-                  }}
-                  className={`ref-cta-btn rounded-2xl font-extrabold uppercase disabled:opacity-35 ${
-                    compact ? 'min-h-[32px] px-3.5 text-[11px]' : 'min-h-[42px] px-5 text-xs'
-                  }`}
-                >
-                  {primaryAggLabel}
-                </button>
-              )}
-            </div>
-          </div>
-        ) : (
-          <div className="flex items-center gap-2">
-            {mySeat && (
-              <div className="flex lg:hidden items-center gap-1">
-                <button
-                  type="button"
-                  onClick={() => void holdemSitOut(!mySeat.isSittingOut)}
-                  className="sculpt-btn min-h-[28px] px-2.5 rounded-xl text-[10px] font-bold text-white/80"
-                >
-                  {mySeat.isSittingOut ? 'Sit In' : 'Sit Out'}
-                </button>
-                {canTopUpNow && (
-                  <button
-                    type="button"
-                    onClick={openTopUpModal}
-                    className="sculpt-btn min-h-[28px] px-2.5 rounded-xl text-[10px] font-bold text-[#98f0e0]"
-                  >
-                    +Top Up
-                  </button>
-                )}
-              </div>
-            )}
-            {state.phase !== 'WAITING' && state.phase !== 'SHOWDOWN' && state.currentTurnSeat !== null && (
-              <span className="px-3 py-1.5 rounded-full bg-[#242e42]/80 border border-white/12 text-xs font-semibold text-[#cfe0ff]">
+            ) : state.phase !== 'WAITING' &&
+              state.phase !== 'SHOWDOWN' &&
+              state.currentTurnSeat !== null ? (
+              <span className="px-2.5 py-0.5 rounded-full bg-[#242e42]/80 border border-white/12 text-[10px] font-semibold text-[#cfe0ff] truncate max-w-full">
                 {lang === 'id' ? 'Giliran ' : 'Turn: '}
                 <strong className="text-white">
                   {state.seats[state.currentTurnSeat]?.displayName ?? ''}
                 </strong>
               </span>
-            )}
-          </div>
-        )}
-      </footer>
+            ) : null}
 
-      {/* HAND HISTORY DRAWER (TH-05) */}
+            {/* Upper Frosted Bet Display + Cyan-to-Pink Gradient Slider */}
+            <div
+              className={`poker-console-box w-full rounded-2xl flex flex-col items-center justify-center transition-opacity ${
+                compact ? 'px-2.5 py-2 gap-1.5' : 'px-4 py-3 gap-2.5'
+              } ${canBetOrRaise ? 'opacity-100' : 'opacity-45'}`}
+            >
+              <div className="flex items-center justify-center gap-1">
+                <span
+                  className={`font-light tracking-wide text-white/95 tabular-nums ${
+                    compact ? 'text-sm' : 'text-xl'
+                  }`}
+                >
+                  {displayBetAmount.toLocaleString()}
+                </span>
+                <span className="text-[#63e6be] font-black text-xs">⚡</span>
+              </div>
+
+              <input
+                type="range"
+                disabled={!canBetOrRaise || sliderMax <= sliderMin}
+                min={sliderMin}
+                max={sliderMax}
+                step={Math.max(10, state.config.smallBlind)}
+                value={Math.min(sliderMax, Math.max(sliderMin, displayBetAmount))}
+                onChange={(e) => setBetAmount(Number(e.target.value))}
+                aria-label="Bet amount slider"
+                style={{ '--slider-pct': `${sliderPct}%` } as CSSProperties}
+                className="poker-bet-slider w-full disabled:cursor-not-allowed"
+              />
+            </div>
+
+            {/* Middle Row: 4 Frosted Quick-Bet Preset Keys (MIN | 1/2 | POT | MAX) */}
+            <div className={`w-full grid grid-cols-4 ${compact ? 'gap-1' : 'gap-1.5'}`}>
+              {(
+                [
+                  ['MIN', () => applyQuickBet(legal?.minBetOrRaiseTo ?? state.config.bigBlind)],
+                  ['1/2', () => applyQuickBet(potHalf)],
+                  ['POT', () => applyQuickBet(potFull)],
+                  ['MAX', () => applyQuickBet(legal?.maxBetOrRaiseTo ?? state.config.maxBuyIn)],
+                ] as const
+              ).map(([label, handler]) => (
+                <button
+                  key={label}
+                  type="button"
+                  disabled={!canBetOrRaise}
+                  onClick={handler}
+                  className={`poker-console-key rounded-xl font-bold uppercase tracking-wide text-white/90 disabled:opacity-35 ${
+                    compact ? 'h-7 text-[9px]' : 'h-10 text-[11px]'
+                  }`}
+                >
+                  {label}
+                </button>
+              ))}
+            </div>
+
+            {/* Bottom Row: 4 Primary Action Keys (Coral-Pink Fold | CHECK | CALL | Mint-Blue Bet/Raise) */}
+            <div
+              className={`w-full grid grid-cols-4 rounded-2xl ${
+                compact ? 'gap-1' : 'gap-1.5'
+              } ${isMyTurn ? 'p-0.5 animate-poker-turn-pulse' : ''}`}
+            >
+              {/* Fold (Coral-Pink Arrow Pill matching reference) */}
+              <button
+                type="button"
+                data-sfx="none"
+                disabled={!isMyTurn || !legal?.canFold || submitting}
+                onClick={() => void doAction('fold')}
+                title="Fold (Key: F)"
+                className={`sculpt-btn-pink rounded-xl font-black flex flex-col items-center justify-center leading-none disabled:opacity-30 ${
+                  compact ? 'h-9 text-[9px]' : 'h-12 text-[11px]'
+                }`}
+              >
+                <svg
+                  width={compact ? 14 : 18}
+                  height={compact ? 14 : 18}
+                  viewBox="0 0 24 24"
+                  fill="currentColor"
+                  aria-hidden="true"
+                >
+                  <path d="M19 7v4H9.83l2.58-2.59L11 7l-5 5 5 5 1.41-1.41L9.83 13H21V7z" />
+                </svg>
+                {!compact && <span className="text-[8px] opacity-90 mt-0.5">FOLD</span>}
+              </button>
+
+              {/* CHECK Key */}
+              <button
+                type="button"
+                data-sfx="none"
+                disabled={!isMyTurn || !legal?.canCheck || submitting}
+                onClick={() => void doAction('check')}
+                title="Check (Key: C / Space)"
+                className={`poker-console-key rounded-xl font-extrabold uppercase tracking-wide flex flex-col items-center justify-center leading-tight disabled:opacity-30 ${
+                  compact ? 'h-9 text-[8px]' : 'h-12 text-[10px]'
+                } ${isMyTurn && legal?.canCheck ? 'text-white ring-1 ring-[#98f0e0]/60' : 'text-white/75'}`}
+              >
+                <span>CHECK</span>
+              </button>
+
+              {/* CALL Key */}
+              <button
+                type="button"
+                data-sfx="none"
+                disabled={!isMyTurn || !legal?.canCall || submitting}
+                onClick={() => void doAction('call')}
+                title="Call (Key: C / Space)"
+                className={`poker-console-key rounded-xl font-extrabold uppercase tracking-wide flex flex-col items-center justify-center leading-tight disabled:opacity-30 ${
+                  compact ? 'h-9 text-[8px]' : 'h-12 text-[10px]'
+                } ${isMyTurn && legal?.canCall ? 'text-[#98f0e0] ring-1 ring-[#6cbcf2]/65' : 'text-white/75'}`}
+              >
+                <span>CALL</span>
+                {isMyTurn && legal?.canCall && (
+                  <span className="text-[8px] text-[#ffe6a3] tabular-nums">
+                    {formatShortChips(legal.callAmount)}
+                  </span>
+                )}
+              </button>
+
+              {/* BET / RAISE / ALL-IN (Claymorphic Mint-to-Blue Arrow Pill matching reference) */}
+              <button
+                type="button"
+                data-sfx="none"
+                disabled={!canConfirmAgg || submitting}
+                onClick={() => {
+                  if (!legal) return;
+                  if (betAmount >= legal.maxBetOrRaiseTo && legal.canAllIn) {
+                    void doAction('all_in');
+                  } else if (legal.canBet) {
+                    void doAction('bet', betAmount);
+                  } else if (legal.canRaise) {
+                    void doAction('raise', betAmount);
+                  } else if (legal.canAllIn) {
+                    void doAction('all_in');
+                  }
+                }}
+                title="Bet / Raise / All-In (Key: R / Enter)"
+                className={`ref-cta-btn-sm rounded-xl font-black flex flex-col items-center justify-center leading-none disabled:opacity-30 ${
+                  compact ? 'h-9 text-[8px]' : 'h-12 text-[10px]'
+                }`}
+              >
+                <svg
+                  width={compact ? 14 : 18}
+                  height={compact ? 14 : 18}
+                  viewBox="0 0 24 24"
+                  fill="currentColor"
+                  aria-hidden="true"
+                >
+                  <path d="M5 17v-4h9.17l-2.58 2.59L13 17l5-5-5-5-1.41 1.41L14.17 11H3v6z" />
+                </svg>
+                {!compact && (
+                  <span className="text-[8px] font-black mt-0.5 uppercase">
+                    {legal && betAmount >= legal.maxBetOrRaiseTo
+                      ? 'ALL-IN'
+                      : legal?.canBet
+                        ? 'BET'
+                        : 'RAISE'}
+                  </span>
+                )}
+              </button>
+            </div>
+          </>
+        )}
+      </div>
+
+      {/* HAND HISTORY DRAWER */}
       {historyOpen && (
         <aside
           aria-label="Hand History"
@@ -1511,7 +1614,7 @@ export function HoldemTable() {
         <aside
           aria-label="Poker Chat"
           className={`fixed left-3 z-40 w-72 max-w-[calc(100vw-1.5rem)] glass-panel rounded-2xl flex flex-col overflow-hidden ${
-            compact ? 'bottom-12 max-h-[calc(100dvh-4.5rem)]' : 'bottom-18'
+            compact ? 'bottom-12 max-h-[calc(100dvh-4.5rem)]' : 'bottom-16'
           }`}
         >
           <div className="px-3 py-2 bg-black/20 border-b border-white/15 flex items-center justify-between">
@@ -1775,11 +1878,38 @@ export function HoldemTable() {
 }
 
 /**
- * Rim-perched Texas Hold'em opponent orb with Dealer/Blind badges,
- * street bet pill, hidden/revealed hole cards, and Showdown highlight.
+ * Inward street bet chip pill (matching reference: stacked chip icon + amount).
+ */
+function BetChipBadge({ amount, compact }: { amount: number; compact: boolean }) {
+  return (
+    <span
+      className={`inline-flex items-center gap-1 rounded-full bg-[#242e42]/85 border border-white/15 font-bold text-[#dbe6ff] tabular-nums shadow ${
+        compact ? 'px-1.5 py-[2px] text-[8px]' : 'px-2 py-0.5 text-[10px]'
+      }`}
+    >
+      <img
+        src="/icons/chip-gold.png"
+        alt=""
+        width={512}
+        height={512}
+        className={compact ? 'w-3 h-3 object-contain' : 'w-4 h-4 object-contain'}
+      />
+      <span>{formatShortChips(amount)}</span>
+    </span>
+  );
+}
+
+/**
+ * Reference-styled Opponent Seat Orb perched directly on the oval rail:
+ * - Circular framed avatar + seat number / name + stack
+ * - Two subtle glowing mint dots when holding active hole cards
+ * - Reference action ribbon (CHECK pink, FOLD blue, RAISE/BET gold) across bottom edge
+ * - Inward bet chip stack & revealed showdown cards cleanly facing toward the center felt!
  */
 function PokerSeatOrb({
   seat,
+  seatNumber,
+  coords,
   compact,
   dense,
   isActive,
@@ -1796,6 +1926,8 @@ function PokerSeatOrb({
   onOpenProfile,
 }: {
   seat: HoldemClientSeat;
+  seatNumber: number;
+  coords: { x: number; y: number };
   compact: boolean;
   dense: boolean;
   isActive: boolean;
@@ -1811,46 +1943,47 @@ function PokerSeatOrb({
   fourColor: boolean;
   onOpenProfile: () => void;
 }) {
-  const actionTag = (() => {
-    if (seat.isSittingOut) return { text: 'SIT OUT', cls: 'bg-[#f59f00] text-[#1d1404]' };
-    if (seat.hasFolded) return { text: 'FOLD', cls: 'bg-slate-600/90 text-white/80' };
-    if (seat.isAllIn) return { text: 'ALL-IN', cls: 'bg-gradient-to-r from-[#f3709c] to-[#d4447c] text-white' };
+  const ribbon = (() => {
+    if (seat.isSittingOut) return { text: 'SIT OUT', cls: 'poker-ribbon-gold' };
+    if (seat.hasFolded) return { text: 'FOLD', cls: 'poker-ribbon-blue' };
+    if (seat.isAllIn) return { text: 'ALL-IN', cls: 'poker-ribbon-pink' };
     if (!seat.isConnected)
-      return { text: seat.isBot ? 'AUTO' : 'OFFLINE', cls: 'bg-[#f59f00] text-[#1d1404]' };
+      return { text: seat.isBot ? 'AUTO' : 'OFF', cls: 'poker-ribbon-gold' };
     if (!seat.lastAction) return null;
     switch (seat.lastAction.type) {
       case 'check':
-        return { text: 'CHECK', cls: 'bg-[#2b3c58] text-[#98f0e0] border border-[#63e6be]/50' };
+        return { text: 'CHECK', cls: 'poker-ribbon-pink' };
       case 'call':
-        return {
-          text: `CALL ${formatShortChips(seat.lastAction.amount ?? 0)}`,
-          cls: 'bg-[#2b3c58] text-[#74c0fc] border border-[#74c0fc]/50',
-        };
+        return { text: `CALL ${formatShortChips(seat.lastAction.amount ?? 0)}`, cls: 'poker-ribbon-blue' };
       case 'bet':
-        return {
-          text: `BET ${formatShortChips(seat.lastAction.amount ?? 0)}`,
-          cls: 'bg-[#2b3c58] text-[#ffe6a3] border border-[#ffe399]/60',
-        };
+        return { text: `BET ${formatShortChips(seat.lastAction.amount ?? 0)}`, cls: 'poker-ribbon-gold' };
       case 'raise':
-        return {
-          text: `RAISE ${formatShortChips(seat.lastAction.amount ?? 0)}`,
-          cls: 'bg-[#2b3c58] text-[#ffe6a3] border border-[#ffe399]/60',
-        };
+        return { text: `RAISE ${formatShortChips(seat.lastAction.amount ?? 0)}`, cls: 'poker-ribbon-gold' };
       case 'sb':
-        return { text: `SB ${formatShortChips(seat.lastAction.amount ?? 0)}`, cls: 'bg-[#253147] text-[#a5d8ff]' };
+        return { text: `SB ${formatShortChips(seat.lastAction.amount ?? 0)}`, cls: 'bg-[#2a364e] text-[#a5d8ff] border border-white/15' };
       case 'bb':
-        return { text: `BB ${formatShortChips(seat.lastAction.amount ?? 0)}`, cls: 'bg-[#253147] text-[#ffe6a3]' };
+        return { text: `BB ${formatShortChips(seat.lastAction.amount ?? 0)}`, cls: 'bg-[#2a364e] text-[#ffe6a3] border border-white/15' };
       default:
         return null;
     }
   })();
 
-  // Ultra-clean horizontal compact pill layout for 7–9 player tables on phones (~44px tall, zero overlap!)
+  // Determine inward offset direction toward table center (50, 50) for bet chips & showdown cards
+  const inwardClass =
+    coords.y <= 20
+      ? 'top-full left-1/2 -translate-x-1/2 mt-1.5'
+      : coords.y >= 88
+        ? 'bottom-full left-1/2 -translate-x-1/2 mb-1.5'
+        : coords.x < 50
+          ? 'left-full top-1/2 -translate-y-1/2 ml-2'
+          : 'right-full top-1/2 -translate-y-1/2 mr-2';
+
+  // Ultra-slim horizontal pill mode for 7–9 player tables on phones (~42px tall -> zero overlap!)
   if (compact && dense) {
     return (
       <div className="relative flex flex-col items-center">
         {seat.revealedCards && seat.revealedCards.length === 2 && (
-          <div className="flex items-center -space-x-2 mb-0.5 scale-[0.82] origin-bottom animate-show-reveal">
+          <div className="flex items-center -space-x-2 mb-0.5 scale-[0.78] origin-bottom animate-show-reveal">
             {seat.revealedCards.map((cid) => (
               <PlayingCard
                 key={cid}
@@ -1866,115 +1999,89 @@ function PokerSeatOrb({
         <button
           type="button"
           onClick={onOpenProfile}
-          className={`relative flex items-center gap-1.5 rounded-full bg-[#242e42]/92 border px-1.5 py-0.5 shadow-lg transition-transform ${
+          className={`relative flex items-center gap-1 rounded-full bg-[#242e42]/92 border px-1.5 py-0.5 shadow-lg transition-transform ${
             isWinner
               ? 'border-[#63e6be] ring-1 ring-[#63e6be] scale-105'
               : isActive
                 ? 'border-[#74c0fc] ring-1 ring-[#74c0fc] scale-105'
                 : seat.hasFolded || seat.isSittingOut
-                  ? 'border-white/12 opacity-55'
-                  : 'border-white/20'
+                  ? 'border-white/15 opacity-55'
+                  : 'border-white/30'
           }`}
         >
           <div className="relative shrink-0">
             {isActive && turnDeadline ? (
-              <TurnGauge
-                deadline={turnDeadline}
-                totalMs={turnTimeoutMs}
-                variant="ring"
-                size={28}
-              />
+              <TurnGauge deadline={turnDeadline} totalMs={turnTimeoutMs} variant="ring" size={26} />
             ) : (
-              <span className="w-7 h-7 rounded-full bg-[#2f3b54] border border-white/20 flex items-center justify-center text-[9px] font-black text-white">
+              <span className="w-6 h-6 rounded-full bg-[#303d56] border border-white/30 flex items-center justify-center text-[8px] font-black text-white">
                 {seat.avatar}
               </span>
             )}
-            {isDealer ? (
-              <span className="absolute -top-1 -right-1 w-3.5 h-3.5 rounded-full bg-[#ffe399] text-[#1c1606] text-[7px] font-black flex items-center justify-center">
+            {isDealer && (
+              <span className="poker-dealer-coin absolute -top-1 -right-1 w-3.5 h-3.5 rounded-full text-[7px] font-black flex items-center justify-center">
                 D
               </span>
-            ) : isSB || isBB ? (
-              <span className="absolute -top-1 -right-1 px-0.5 h-3.5 rounded-full bg-[#1e2738] border border-white/25 text-[#a5d8ff] text-[6px] font-black flex items-center justify-center">
-                {isSB ? 'SB' : 'BB'}
-              </span>
-            ) : null}
+            )}
           </div>
 
-          <div className="text-left leading-tight max-w-[60px] pr-0.5">
+          <div className="text-left leading-tight max-w-[54px] pr-0.5">
             <p className="text-[8px] font-bold text-white truncate">{seat.displayName}</p>
-            <p className="text-[8px] font-black text-[#ffe6a3] tabular-nums">
+            <p className="text-[7px] font-black text-[#8be8e5] tabular-nums">
               {formatShortChips(seat.stack)}
             </p>
           </div>
 
           {seat.hasCards && !seat.hasFolded && !seat.revealedCards && (
-            <div className="flex items-center -space-x-1.5 shrink-0" aria-hidden="true">
-              <span className="w-2.5 h-4 rounded-[2px] bg-[#3c4b68] border border-[#74c0fc]/60" />
-              <span className="w-2.5 h-4 rounded-[2px] bg-[#3c4b68] border border-[#74c0fc]/60 rotate-6" />
-            </div>
+            <span className="flex flex-col gap-0.5 shrink-0" aria-hidden="true">
+              <span className="w-1.5 h-1.5 rounded-full bg-[#63e6be] shadow-[0_0_4px_#63e6be]" />
+              <span className="w-1.5 h-1.5 rounded-full bg-[#63e6be] shadow-[0_0_4px_#63e6be]" />
+            </span>
           )}
         </button>
 
         {isWinner && wonAmount > 0 ? (
-          <span className="animate-poker-action-pop -mt-0.5 px-1.5 py-0.2 rounded-full bg-[#12382c]/95 border border-[#63e6be] text-[#63e6be] text-[7px] font-black whitespace-nowrap">
+          <span className="animate-poker-action-pop -mt-0.5 px-1.5 py-[2px] rounded-full bg-[#12382c]/95 border border-[#63e6be] text-[#63e6be] text-[7px] font-black whitespace-nowrap">
             +{formatShortChips(wonAmount)}
           </span>
-        ) : seat.revealedLabel ? (
-          <span className="animate-poker-action-pop -mt-0.5 px-1.5 py-0.2 rounded-full bg-[#242e42]/95 border border-white/20 text-[#dbe6ff] text-[7px] font-bold whitespace-nowrap">
-            {seat.revealedLabel.split(' (')[0]}
-          </span>
-        ) : actionTag ? (
+        ) : ribbon ? (
           <span
             key={actionAnimKey}
-            className={`animate-poker-action-pop -mt-0.5 px-1.5 py-0.2 rounded-full text-[7px] font-black whitespace-nowrap shadow ${actionTag.cls}`}
+            className={`animate-poker-action-pop -mt-0.5 px-1.5 py-[2px] rounded-full text-[7px] font-black whitespace-nowrap ${ribbon.cls}`}
           >
-            {actionTag.text}
+            {ribbon.text}
           </span>
         ) : null}
+
+        {seat.currentBet > 0 && (
+          <div className={`pointer-events-none absolute ${inwardClass}`}>
+            <BetChipBadge amount={seat.currentBet} compact />
+          </div>
+        )}
       </div>
     );
   }
 
   return (
-    <div className="relative flex flex-col items-center gap-0.5">
-      {/* Opponent Cards (2 mini backs while playing, OR revealed cards at Showdown!) */}
-      {seat.revealedCards && seat.revealedCards.length === 2 ? (
-        <div className="flex items-center -space-x-1.5 mb-0.5 animate-show-reveal">
-          {seat.revealedCards.map((cid) => (
-            <PlayingCard
-              key={cid}
-              cardId={cid}
-              size="xs"
-              cardStyle={cardStyle}
-              fourColor={fourColor}
-            />
-          ))}
-        </div>
-      ) : seat.hasCards && !seat.hasFolded ? (
-        <div className="flex items-center -space-x-1.5 mb-0.5" aria-hidden="true">
-          <div
-            className={`${dense ? 'w-4 h-6' : 'w-5 h-7'} rounded bg-gradient-to-br from-[#3c4b68] to-[#263147] border border-[#74c0fc]/50 shadow`}
-          />
-          <div
-            className={`${dense ? 'w-4 h-6' : 'w-5 h-7'} rounded bg-gradient-to-br from-[#3c4b68] to-[#263147] border border-[#74c0fc]/50 shadow rotate-6`}
-          />
-        </div>
-      ) : null}
+    <div className="relative flex flex-col items-center">
+      {/* Subtle Seat Number & Name above orb */}
+      <span className="text-[9px] font-semibold text-white/65 leading-none mb-0.5 truncate max-w-[92px]">
+        {seatNumber} • {seat.displayName}
+      </span>
 
-      {/* Avatar Orb */}
+      {/* Circular Framed Avatar Orb Perched on Rail */}
       <button
         type="button"
         onClick={onOpenProfile}
-        className={`relative rounded-full flex items-center justify-center font-black shadow-lg transition-transform hover:ring-2 hover:ring-[#74c0fc]/85 ${
-          compact ? 'w-9 h-9 text-[10px]' : dense ? 'w-10 h-10 text-[11px]' : 'w-12 h-12 text-xs'
+        className={`relative rounded-full flex items-center justify-center font-black shadow-lg transition-transform hover:scale-105 ${
+          compact ? 'w-9 h-9 text-[10px]' : dense ? 'w-11 h-11 text-xs' : 'w-13 h-13 text-sm'
         } ${
           isWinner
-            ? 'bg-[#1a3e38] ring-2 ring-[#63e6be] scale-105'
+            ? 'bg-[#1a3e38] ring-2 ring-[#63e6be] border-2 border-[#98f0e0] scale-105'
             : isActive
-              ? 'bg-[#2a3954] ring-2 ring-[#74c0fc] scale-105'
+              ? 'bg-[#2a3954] ring-2 ring-[#74c0fc] border-2 border-white scale-105'
               : seat.hasFolded || seat.isSittingOut
-                ? 'bg-[#242c3e]/80 border border-white/15 opacity-55'
-                : 'bg-[#2b354a] border-2 border-white/25'
+                ? 'bg-[#242c3e]/85 border-2 border-white/25 opacity-60'
+                : 'bg-[#2c3850] border-2 border-white/80'
         }`}
       >
         {isActive && turnDeadline ? (
@@ -1982,58 +2089,75 @@ function PokerSeatOrb({
             deadline={turnDeadline}
             totalMs={turnTimeoutMs}
             variant="ring"
-            size={compact ? 36 : dense ? 40 : 48}
+            size={compact ? 36 : dense ? 44 : 52}
           />
         ) : (
           <span className="text-[#eef3ff]">{seat.avatar}</span>
         )}
 
-        {isDealer && (
-          <span className="absolute -top-1 -right-1 w-4 h-4 rounded-full bg-[#ffe399] text-[#1c1606] text-[9px] font-black flex items-center justify-center shadow">
+        {/* Dealer Coin / SB / BB */}
+        {isDealer ? (
+          <span className="poker-dealer-coin absolute -top-1 -right-1 w-4 h-4 rounded-full text-[9px] font-black flex items-center justify-center">
             D
           </span>
-        )}
-        {!isDealer && (isSB || isBB) && (
-          <span className="absolute -top-1 -right-1 px-1 h-4 rounded-full bg-[#242e42] border border-white/25 text-[#a5d8ff] text-[7px] font-black flex items-center justify-center">
+        ) : isSB || isBB ? (
+          <span className="absolute -top-1 -right-1 px-1 h-4 rounded-full bg-[#242e42] border border-white/30 text-[#a5d8ff] text-[7px] font-black flex items-center justify-center">
             {isSB ? 'SB' : 'BB'}
           </span>
+        ) : null}
+
+        {/* Reference-Style Action Ribbon across bottom edge of avatar orb */}
+        {isWinner && wonAmount > 0 ? (
+          <span className="animate-poker-action-pop absolute -bottom-2 px-2 py-0.5 rounded-full bg-[#12382c] border border-[#63e6be] text-[#63e6be] text-[8px] font-black whitespace-nowrap shadow">
+            +{formatShortChips(wonAmount)}
+          </span>
+        ) : ribbon ? (
+          <span
+            key={actionAnimKey}
+            className={`animate-poker-action-pop absolute -bottom-2 px-2.5 py-0.5 rounded-full text-[8px] font-black tracking-wider whitespace-nowrap ${ribbon.cls}`}
+          >
+            {ribbon.text}
+          </span>
+        ) : null}
+      </button>
+
+      {/* Compact Stack Readout below ribbon */}
+      <span className="mt-2.5 px-2 py-[2px] rounded-full bg-[#242e42]/80 border border-white/10 text-[9px] font-bold text-[#8be8e5] tabular-nums">
+        {formatShortChips(seat.stack)}
+      </span>
+
+      {/* INWARD FELT ELEMENTS (Reference: 2 Green Active-Card Dots, Bet Chip Stack, or Showdown Revealed Cards!) */}
+      <div className={`pointer-events-none absolute flex flex-col items-center gap-1 ${inwardClass}`}>
+        {seat.hasCards && !seat.hasFolded && !seat.revealedCards && (
+          <div className="flex items-center gap-1" aria-hidden="true">
+            <span className="w-2 h-2 rounded-full bg-[#63e6be] shadow-[0_0_6px_rgba(99,230,190,0.9)]" />
+            <span className="w-2 h-2 rounded-full bg-[#63e6be] shadow-[0_0_6px_rgba(99,230,190,0.9)]" />
+          </div>
         )}
-      </button>
 
-      {/* Name + Stack Capsule */}
-      <button
-        type="button"
-        onClick={onOpenProfile}
-        className={`rounded-full bg-[#242e42]/90 hover:bg-[#2f3c56] border text-center leading-tight shadow ${
-          isWinner ? 'border-[#63e6be]' : 'border-white/12'
-        } ${compact ? 'px-2 py-0.5 max-w-[84px]' : dense ? 'px-2 py-0.5 max-w-[100px]' : 'px-2.5 py-0.5 max-w-[116px]'}`}
-      >
-        <p className={`font-bold text-[#f1f5ff] truncate ${compact ? 'text-[8px]' : dense ? 'text-[9px]' : 'text-[10px]'}`}>
-          {seat.displayName}
-        </p>
-        <p className={`text-[#ffe6a3] font-bold tabular-nums ${compact ? 'text-[8px]' : 'text-[9px]'}`}>
-          {formatShortChips(seat.stack)}
-        </p>
-      </button>
+        {seat.currentBet > 0 && <BetChipBadge amount={seat.currentBet} compact={compact} />}
 
-      {/* Action / Showdown Badge */}
-      {isWinner && wonAmount > 0 ? (
-        <span className="animate-poker-action-pop px-2 py-0.5 rounded-full bg-[#12382c]/95 border border-[#63e6be] text-[#63e6be] text-[8px] font-black whitespace-nowrap shadow">
-          +{formatShortChips(wonAmount)}
-          {seat.revealedLabel ? ` • ${seat.revealedLabel.split(' (')[0]}` : ''}
-        </span>
-      ) : seat.revealedLabel ? (
-        <span className="animate-poker-action-pop px-2 py-0.5 rounded-full bg-[#242e42]/95 border border-white/20 text-[#dbe6ff] text-[8px] font-bold whitespace-nowrap">
-          {seat.revealedLabel.split(' (')[0]}
-        </span>
-      ) : actionTag ? (
-        <span
-          key={actionAnimKey}
-          className={`animate-poker-action-pop px-2 py-0.5 rounded-full text-[8px] font-black tracking-wide whitespace-nowrap shadow ${actionTag.cls}`}
-        >
-          {actionTag.text}
-        </span>
-      ) : null}
+        {seat.revealedCards && seat.revealedCards.length === 2 && (
+          <div className="flex flex-col items-center gap-0.5 animate-show-reveal">
+            <div className="flex items-center -space-x-1.5">
+              {seat.revealedCards.map((cid) => (
+                <PlayingCard
+                  key={cid}
+                  cardId={cid}
+                  size="xs"
+                  cardStyle={cardStyle}
+                  fourColor={fourColor}
+                />
+              ))}
+            </div>
+            {seat.revealedLabel && (
+              <span className="px-1.5 py-[2px] rounded-full bg-[#242e42]/95 border border-white/20 text-[#dbe6ff] text-[8px] font-bold whitespace-nowrap">
+                {seat.revealedLabel.split(' (')[0]}
+              </span>
+            )}
+          </div>
+        )}
+      </div>
     </div>
   );
 }
@@ -2061,12 +2185,10 @@ function HoldemDealingOverlay({ targets }: { targets: Array<{ x: number; y: numb
       className="pointer-events-none absolute inset-0 z-30 overflow-visible"
       aria-hidden="true"
     >
-      {/* Center Deck Pulse */}
       <div className="animate-deal-deck absolute left-1/2 top-[46%] -translate-x-1/2 -translate-y-1/2 w-9 h-12 sm:w-11 sm:h-15 rounded-lg bg-[#394660] border-2 border-[#74c0fc] shadow-lg flex items-center justify-center">
         <span className="text-[#74c0fc] text-sm font-black">♠</span>
       </div>
 
-      {/* Staggered Dealt Hole Card Packets Flying to Every Seat */}
       {packets.map((pkt) => (
         <div
           key={pkt.id}
@@ -2100,7 +2222,7 @@ function HoldemChipFlightOverlay({
   const chips: Array<{ id: string; ex: string; ey: string; delay: number }> = [];
 
   for (const wSeat of winnerSeats) {
-    let target = { x: 50, y: 94 };
+    let target = { x: 50, y: 98 };
     if (wSeat !== mySeatIdx) {
       const oppIdx = opponentSeats.findIndex((s) => s.seatIndex === wSeat);
       if (oppIdx >= 0) {
@@ -2168,50 +2290,51 @@ function MiniPokerPill({ cardId }: { cardId: StandardCardId }) {
 }
 
 /**
- * Clean clockwise oval coordinates (% left, % top) for 1..9 seats around a Hold'em table
- * (1..8 opponents when seated at bottom center, and full 9-seat ring for WAITING spectators).
+ * Clean clockwise oval rail coordinates (% left, % top) for 1..9 seats.
+ * 5 opponents (6-Max) matches the exact reference seat geometry:
+ * Seat 2 (mid-left), Seat 3 (top-left), Seat 4 (top-center), Seat 5 (top-right), Seat 6 (mid-right).
  */
 function getOpponentSeatPosition(count: number, idx: number): { x: number; y: number } {
   const presets: Record<number, Array<{ x: number; y: number }>> = {
-    1: [{ x: 50, y: 2 }],
+    1: [{ x: 50, y: 1 }],
     2: [
       { x: 24, y: 8 },
       { x: 76, y: 8 },
     ],
     3: [
-      { x: 4, y: 48 },
-      { x: 50, y: 2 },
-      { x: 96, y: 48 },
+      { x: 3, y: 50 },
+      { x: 50, y: 1 },
+      { x: 97, y: 50 },
     ],
     4: [
-      { x: 5, y: 58 },
-      { x: 24, y: 5 },
-      { x: 76, y: 5 },
-      { x: 95, y: 58 },
+      { x: 4, y: 60 },
+      { x: 22, y: 7 },
+      { x: 78, y: 7 },
+      { x: 96, y: 60 },
     ],
     5: [
-      { x: 6, y: 66 },
-      { x: 16, y: 12 },
+      { x: 3, y: 62 },
+      { x: 14, y: 11 },
       { x: 50, y: 1 },
-      { x: 84, y: 12 },
-      { x: 94, y: 66 },
+      { x: 86, y: 11 },
+      { x: 97, y: 62 },
     ],
     6: [
       { x: 6, y: 74 },
-      { x: 4, y: 30 },
+      { x: 4, y: 28 },
       { x: 32, y: 1 },
       { x: 68, y: 1 },
-      { x: 96, y: 30 },
+      { x: 96, y: 28 },
       { x: 94, y: 74 },
     ],
     7: [
-      { x: 9, y: 82 },
+      { x: 8, y: 82 },
       { x: 2, y: 44 },
       { x: 20, y: 8 },
       { x: 50, y: 0 },
       { x: 80, y: 8 },
       { x: 98, y: 44 },
-      { x: 91, y: 82 },
+      { x: 92, y: 82 },
     ],
     8: [
       { x: 11, y: 86 },
@@ -2224,7 +2347,7 @@ function getOpponentSeatPosition(count: number, idx: number): { x: number; y: nu
       { x: 89, y: 86 },
     ],
     9: [
-      { x: 50, y: 97 },
+      { x: 50, y: 98 },
       { x: 11, y: 86 },
       { x: 2, y: 51 },
       { x: 15, y: 14 },
