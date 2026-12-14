@@ -94,6 +94,7 @@ export type InstantWinType = 'DRAGON' | 'FOUR_TWOS' | 'BOMB';
 
 export interface CapsaPlayerInput {
   playerId: string;
+  username?: string;
   displayName: string;
   avatar: string;
   isBot: boolean;
@@ -105,6 +106,7 @@ export interface CapsaPlayerInput {
 export interface CapsaSeatInternal {
   seatIndex: number;
   playerId: string;
+  username?: string;
   displayName: string;
   avatar: string;
   isBot: boolean;
@@ -120,6 +122,7 @@ export interface CapsaSeatInternal {
 export interface CapsaSeatPublic {
   seatIndex: number;
   playerId: string;
+  username?: string;
   displayName: string;
   avatar: string;
   isBot: boolean;

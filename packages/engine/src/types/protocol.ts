@@ -17,6 +17,7 @@ export interface UserProfile {
   id: string;
   type: 'guest' | 'registered';
   role: UserRole;
+  username: string;
   displayName: string;
   avatar: string;
   email?: string;
@@ -34,6 +35,42 @@ export interface UserProfile {
   };
   lastDailyBonusAt?: string;
   lastRefillAt?: string;
+}
+
+export type FriendshipStatus = 'none' | 'friends' | 'outgoing_pending' | 'incoming_pending';
+
+export interface PublicPlayerProfile {
+  id: string;
+  username: string;
+  displayName: string;
+  avatar: string;
+  type: 'guest' | 'registered';
+  role: UserRole;
+  level: number;
+  chips: number;
+  stats: UserProfile['stats'];
+  isOnline: boolean;
+  friendshipStatus: FriendshipStatus;
+  isBlocked: boolean;
+}
+
+export interface FriendEntry {
+  userId: string;
+  username: string;
+  displayName: string;
+  avatar: string;
+  level: number;
+  chips: number;
+  isOnline: boolean;
+  status: 'accepted' | 'incoming' | 'outgoing';
+  since: string;
+}
+
+export interface SocialNotice {
+  type: 'friend_request' | 'friend_accepted';
+  fromUserId: string;
+  fromDisplayName: string;
+  fromUsername: string;
 }
 
 export interface WalletTransaction {
@@ -90,6 +127,7 @@ export interface ChatMessage {
 export interface LeaderboardEntry {
   rank: number;
   userId: string;
+  username?: string;
   displayName: string;
   avatar: string;
   wins: number;
@@ -185,5 +223,6 @@ export interface ServerToClientEvents {
 
   'chat:message': (msg: ChatMessage) => void;
   'wallet:updated': (payload: { chips: number; notice?: string }) => void;
+  'social:notice': (payload: SocialNotice) => void;
   'error:notice': (payload: { message: string }) => void;
 }

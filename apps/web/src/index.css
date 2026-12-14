@@ -119,6 +119,67 @@
   transform: scale(0.95);
 }
 
+/* Reference Luminous Cyan-to-Blue CTA ("SIGN UP" / "JOIN") */
+.ref-cta-btn {
+  background: linear-gradient(135deg, #6ae9cc 0%, #57bdf8 52%, #4a88f7 100%);
+  border: 1px solid rgba(226, 246, 255, 0.55);
+  box-shadow:
+    0 6px 20px rgba(74, 136, 247, 0.45),
+    inset 0 1px 2px rgba(255, 255, 255, 0.6);
+  transition: transform 120ms ease, filter 120ms ease, box-shadow 120ms ease;
+}
+.ref-cta-btn:hover:not(:disabled) {
+  filter: brightness(1.07);
+  box-shadow:
+    0 8px 24px rgba(87, 189, 248, 0.55),
+    inset 0 1px 2px rgba(255, 255, 255, 0.65);
+}
+.ref-cta-btn:active:not(:disabled) {
+  transform: scale(0.96);
+}
+
+/* Reference Soft Frosted Slate Panel */
+.ref-glass-card {
+  background: linear-gradient(180deg, rgba(84, 98, 128, 0.56) 0%, rgba(65, 78, 105, 0.68) 100%);
+  backdrop-filter: blur(18px);
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  box-shadow:
+    0 24px 60px rgba(13, 19, 34, 0.52),
+    inset 0 1px 1px rgba(255, 255, 255, 0.18);
+}
+
+.ref-input-filled {
+  background: rgba(134, 152, 188, 0.24);
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  color: #f1f5ff;
+  transition: border-color 140ms ease, background-color 140ms ease, box-shadow 140ms ease;
+}
+.ref-input-filled::placeholder {
+  color: rgba(222, 232, 252, 0.62);
+}
+.ref-input-filled:focus {
+  outline: none;
+  background: rgba(134, 152, 188, 0.32);
+  border-color: rgba(99, 230, 190, 0.75);
+  box-shadow: 0 0 0 2px rgba(87, 189, 248, 0.28);
+}
+
+.ref-input-outline {
+  background: rgba(45, 56, 78, 0.28);
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  color: #f1f5ff;
+  transition: border-color 140ms ease, background-color 140ms ease, box-shadow 140ms ease;
+}
+.ref-input-outline::placeholder {
+  color: rgba(222, 232, 252, 0.62);
+}
+.ref-input-outline:focus {
+  outline: none;
+  background: rgba(45, 56, 78, 0.44);
+  border-color: rgba(99, 230, 190, 0.75);
+  box-shadow: 0 0 0 2px rgba(87, 189, 248, 0.28);
+}
+
 .glass-panel {
   background: rgba(68, 82, 108, 0.66);
   backdrop-filter: blur(14px);

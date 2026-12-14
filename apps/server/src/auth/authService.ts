@@ -1,7 +1,13 @@
 import crypto from 'node:crypto';
 import jwt from 'jsonwebtoken';
 import { UserProfile } from '@arxenova/engine';
-import { Database, INITIAL_CHIPS, StoredUser } from '../store/database.js';
+import {
+  Database,
+  INITIAL_CHIPS,
+  isValidUsername,
+  sanitizeUsernameInput,
+  StoredUser,
+} from '../store/database.js';
 
 const JWT_SECRET = process.env.JWT_SECRET || 'arxenova-dev-secret-change-in-prod';
 const TOKEN_TTL = '30d';
@@ -53,6 +59,12 @@ export class AuthService {
         existing.role = 'admin';
         changed = true;
       }
+      if (!existing.username) {
+        existing.username = await this.db.generateUniqueUsername(
+          process.env.ADMIN_USERNAME || 'admin',
+        );
+        changed = true;
+      }
       if (process.env.ADMIN_PASSWORD && process.env.ADMIN_RESET_PASSWORD === 'true') {
         existing.passwordHash = hashPassword(password);
         changed = true;
@@ -60,15 +72,19 @@ export class AuthService {
       if (changed) {
         await this.db.saveUser(existing);
       }
-      console.log(`[AUTH] Admin account ready: ${email} (role=admin)`);
+      console.log(`[AUTH] Admin account ready: ${email} (@${existing.username}, role=admin)`);
       return;
     }
 
+    const adminUsername = await this.db.generateUniqueUsername(
+      process.env.ADMIN_USERNAME || 'admin',
+    );
     const now = new Date().toISOString();
     const adminUser: StoredUser = {
       id: `admin_${crypto.randomUUID()}`,
       type: 'registered',
       role: 'admin',
+      username: adminUsername,
       displayName,
       email,
       avatar: '👑',
@@ -104,12 +120,14 @@ export class AuthService {
     const suffix = crypto.randomInt(1000, 9999);
     const cleanName = (customName ?? '').trim().slice(0, 20);
     const displayName = cleanName.length >= 2 ? cleanName : `Tamu_${suffix}`;
+    const username = await this.db.generateUniqueUsername(cleanName || `tamu_${suffix}`);
     const now = new Date().toISOString();
 
     const stored: StoredUser = {
       id: `guest_${crypto.randomUUID()}`,
       type: 'guest',
       role: 'user',
+      username,
       displayName,
       avatar: displayName.slice(0, 2).toUpperCase(),
       chips: INITIAL_CHIPS,
@@ -143,16 +161,24 @@ export class AuthService {
   }
 
   async registerWithEmail(input: {
-    displayName: string;
+    displayName?: string;
+    username: string;
     email: string;
     password: string;
     isAdultConfirmed: boolean;
   }): Promise<{ ok: true; token: string; user: UserProfile } | { ok: false; error: string }> {
-    const displayName = input.displayName.trim();
+    const cleanUsername = sanitizeUsernameInput(input.username || '');
+    const displayName = (input.displayName ?? '').trim() || cleanUsername;
     const email = input.email.trim().toLowerCase();
 
     if (!input.isAdultConfirmed) {
       return { ok: false, error: 'Kamu harus mengonfirmasi berusia 17 tahun ke atas.' };
+    }
+    if (!isValidUsername(cleanUsername)) {
+      return {
+        ok: false,
+        error: 'Username harus 3–20 karakter (huruf kecil, angka, atau underscore _).',
+      };
     }
     if (displayName.length < 2 || displayName.length > 24) {
       return { ok: false, error: 'Nama tampilan harus 2 sampai 24 karakter.' };
@@ -163,6 +189,9 @@ export class AuthService {
     if (input.password.length < 6) {
       return { ok: false, error: 'Password minimal 6 karakter.' };
     }
+    if (await this.db.getUserByUsername(cleanUsername)) {
+      return { ok: false, error: `Username @${cleanUsername} sudah digunakan. Pilih yang lain.` };
+    }
     if (await this.db.getUserByEmail(email)) {
       return { ok: false, error: 'Email sudah terdaftar. Silakan masuk.' };
     }
@@ -172,6 +201,7 @@ export class AuthService {
       id: `usr_${crypto.randomUUID()}`,
       type: 'registered',
       role: 'user',
+      username: cleanUsername,
       displayName,
       email,
       avatar: displayName.slice(0, 2).toUpperCase(),
@@ -208,16 +238,20 @@ export class AuthService {
   }
 
   async loginWithEmail(input: {
-    email: string;
+    identifier?: string;
+    email?: string;
     password: string;
   }): Promise<{ ok: true; token: string; user: UserProfile } | { ok: false; error: string }> {
-    const email = input.email.trim().toLowerCase();
-    const user = await this.db.getUserByEmail(email);
+    const rawIdentifier = (input.identifier ?? input.email ?? '').trim();
+    if (!rawIdentifier) {
+      return { ok: false, error: 'Masukkan username atau email.' };
+    }
+    const user = await this.db.getUserByIdentifier(rawIdentifier);
     if (!user || !user.passwordHash) {
-      return { ok: false, error: 'Email atau password salah.' };
+      return { ok: false, error: 'Username / email atau password salah.' };
     }
     if (!verifyPassword(input.password, user.passwordHash)) {
-      return { ok: false, error: 'Email atau password salah.' };
+      return { ok: false, error: 'Username / email atau password salah.' };
     }
 
     user.lastLoginAt = new Date().toISOString();

@@ -192,7 +192,7 @@ export function AdminModal({ compact, onClose }: { compact: boolean; onClose: ()
                   type="text"
                   value={search}
                   onChange={(e) => setSearch(e.target.value)}
-                  placeholder="Cari nama / email / ID..."
+                  placeholder="Cari username / nama / email / ID..."
                   className={`flex-1 min-w-0 sculpt-input rounded-xl ${
                     compact ? 'min-h-[30px] px-2.5 text-[11px]' : 'min-h-[36px] px-3 text-xs'
                   }`}
@@ -234,7 +234,7 @@ export function AdminModal({ compact, onClose }: { compact: boolean; onClose: ()
                             )}
                           </p>
                           <p className="text-[10px] text-white/55 truncate">
-                            {u.email || u.id}
+                            @{u.username} • {u.email || u.id}
                           </p>
                         </div>
                         <span className="text-xs font-black tabular-nums text-[#ffe6a3] shrink-0">

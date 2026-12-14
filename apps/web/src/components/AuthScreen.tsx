@@ -5,6 +5,8 @@ import { useViewportMode } from '../lib/useViewportMode';
 import { useAppStore } from '../store/useAppStore';
 import { InstallPwaButton } from './InstallPwaButton';
 
+type AuthMode = 'login' | 'register' | 'guest';
+
 export function AuthScreen() {
   const { setSession, lang, setLang, tableTheme, toggleTableTheme } = useAppStore();
   const viewport = useViewportMode();
@@ -12,43 +14,36 @@ export function AuthScreen() {
   const isSlate = tableTheme === 'slate';
   const t = copy[lang];
 
-  const [tab, setTab] = useState<'login' | 'register'>('login');
+  const [mode, setMode] = useState<AuthMode>('login');
   const [guestName, setGuestName] = useState('');
   const [displayName, setDisplayName] = useState('');
+  const [username, setUsername] = useState('');
+  const [identifier, setIdentifier] = useState('');
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
-  const [isAdultConfirmed, setIsAdultConfirmed] = useState(false);
+  const [isAdultConfirmed, setIsAdultConfirmed] = useState(true);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
-  async function handleGuest() {
-    setError(null);
-    setLoading(true);
-    try {
-      const res = await api.loginGuest(guestName || undefined);
-      setSession(res.token, res.user);
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'Gagal masuk sebagai tamu.');
-    } finally {
-      setLoading(false);
-    }
-  }
-
-  async function handleEmailAuth(e: FormEvent) {
+  async function handleSubmit(e: FormEvent) {
     e.preventDefault();
     setError(null);
     setLoading(true);
     try {
-      if (tab === 'register') {
+      if (mode === 'guest') {
+        const res = await api.loginGuest(guestName || undefined);
+        setSession(res.token, res.user);
+      } else if (mode === 'register') {
         const res = await api.register({
-          displayName,
+          displayName: displayName.trim() || username.trim(),
+          username,
           email,
           password,
           isAdultConfirmed,
         });
         setSession(res.token, res.user);
       } else {
-        const res = await api.login({ email, password });
+        const res = await api.login({ identifier, password });
         setSession(res.token, res.user);
       }
     } catch (err) {
@@ -58,370 +53,474 @@ export function AuthScreen() {
     }
   }
 
-  async function handleGoogle() {
+  function switchMode(next: AuthMode) {
+    setMode(next);
     setError(null);
-    setLoading(true);
-    try {
-      const res = await api.loginGoogle();
-      setSession(res.token, res.user);
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'Google Sign-In belum aktif.');
-    } finally {
-      setLoading(false);
-    }
   }
+
+  const headingText =
+    mode === 'register'
+      ? lang === 'id'
+        ? 'Sign Up'
+        : 'Sign Up'
+      : mode === 'guest'
+        ? lang === 'id'
+          ? 'Main Tamu'
+          : 'Guest Play'
+        : lang === 'id'
+          ? 'Sign In'
+          : 'Sign In';
+
+  const ctaLabel =
+    loading
+      ? '...'
+      : mode === 'register'
+        ? lang === 'id'
+          ? 'SIGN UP'
+          : 'SIGN UP'
+        : mode === 'guest'
+          ? lang === 'id'
+            ? 'MAIN SEKARANG'
+            : 'PLAY NOW'
+          : lang === 'id'
+            ? 'SIGN IN'
+            : 'SIGN IN';
 
   return (
     <div
-      className={`h-[100dvh] max-h-[100dvh] overflow-hidden flex flex-col text-[#f1f5ff] select-none ${
+      className={`h-[100dvh] max-h-[100dvh] overflow-hidden relative flex flex-col items-center justify-center text-[#f1f5ff] select-none ${
         isSlate ? 'slate-room-bg' : 'emerald-room-bg'
       }`}
     >
-      {/* Sculpted Top Header Bar */}
-      <header
-        className={`w-full max-w-6xl mx-auto safe-area-x flex items-center justify-between shrink-0 ${
-          compact ? 'py-2' : 'px-4 sm:px-6 py-4'
-        }`}
-      >
-        <div className="flex items-center gap-2.5">
+      {/* Atmospheric Softly Blurred Oval Card-Table Backdrop (matches reference) */}
+      <div className="pointer-events-none absolute inset-0 overflow-hidden" aria-hidden="true">
+        <div className="absolute inset-0 flex items-center justify-center blur-[22px] scale-105 opacity-75">
           <div
-            className={`sculpt-orb rounded-full flex items-center justify-center p-1 ${
-              compact ? 'w-8 h-8' : 'w-10 h-10'
-            }`}
+            className={`relative w-[78vw] max-w-[920px] h-[56vh] max-h-[460px] rounded-[220px] border-[14px] ${
+              isSlate
+                ? 'border-[#333f58] bg-[#2a354b]/85'
+                : 'border-[#143d2f] bg-[#0c2e22]/85'
+            } shadow-[0_30px_90px_rgba(10,16,28,0.7)]`}
           >
-            <img
-              src="/icons/chip-gold.png"
-              alt=""
-              width={512}
-              height={512}
-              className="w-full h-full object-contain drop-shadow"
-            />
-          </div>
-          <span className={`font-black tracking-tight text-white ${compact ? 'text-sm' : 'text-lg'}`}>
-            Arxenova Cards
-          </span>
-        </div>
-
-        <div className="flex items-center gap-1.5">
-          <InstallPwaButton compact={compact} />
-          <button
-            type="button"
-            onClick={toggleTableTheme}
-            className={`sculpt-btn rounded-full font-bold text-[#dbe6ff] ${
-              compact ? 'min-h-[28px] px-2.5 text-[10px]' : 'min-h-[34px] px-3 text-xs'
-            }`}
-          >
-            {isSlate ? 'Slate' : 'Emerald'}
-          </button>
-
-          {compact && (
-            <button
-              type="button"
-              onClick={() =>
-                void (viewport.isFullscreen
-                  ? viewport.exitFullscreen()
-                  : viewport.enterLandscapeFullscreen())
-              }
-              className="sculpt-btn min-h-[28px] px-2.5 rounded-full text-[10px] font-bold text-[#63e6be]"
-            >
-              {viewport.isFullscreen ? 'Exit FS' : 'Full'}
-            </button>
-          )}
-
-          <div className="flex items-center gap-0.5 rounded-full bg-[#242e42]/80 p-0.5 border border-white/15">
-            <button
-              type="button"
-              onClick={() => setLang('id')}
-              className={`px-2.5 py-1 text-[11px] font-black rounded-full transition-colors ${
-                lang === 'id'
-                  ? 'bg-gradient-to-r from-[#63e6be] to-[#50b8f7] text-[#0f2033]'
-                  : 'text-white/70 hover:text-white'
-              }`}
-            >
-              ID
-            </button>
-            <button
-              type="button"
-              onClick={() => setLang('en')}
-              className={`px-2.5 py-1 text-[11px] font-black rounded-full transition-colors ${
-                lang === 'en'
-                  ? 'bg-gradient-to-r from-[#63e6be] to-[#50b8f7] text-[#0f2033]'
-                  : 'text-white/70 hover:text-white'
-              }`}
-            >
-              EN
-            </button>
+            {/* Soft bokeh player seat glows around the oval */}
+            <span className="absolute -top-6 left-[24%] w-16 h-16 rounded-full bg-[#e8b896]/45" />
+            <span className="absolute -top-6 right-[24%] w-16 h-16 rounded-full bg-[#e8b896]/45" />
+            <span className="absolute top-[42%] -left-7 w-16 h-16 rounded-full bg-[#ff7aa2]/45" />
+            <span className="absolute top-[42%] -right-7 w-16 h-16 rounded-full bg-[#74c0fc]/45" />
+            <span className="absolute -bottom-6 left-[22%] w-16 h-16 rounded-full bg-[#63e6be]/45" />
+            <span className="absolute -bottom-6 right-[22%] w-16 h-16 rounded-full bg-[#b197fc]/45" />
+            {/* Soft glowing table chips & cards bokeh */}
+            <span className="absolute top-[30%] left-[22%] w-10 h-14 rounded-lg bg-[#b197fc]/45" />
+            <span className="absolute top-[28%] right-[24%] w-10 h-14 rounded-lg bg-[#63e6be]/40" />
+            <span className="absolute bottom-[28%] left-[38%] w-12 h-16 rounded-lg bg-[#5bb8f6]/40" />
+            <span className="absolute bottom-[28%] right-[38%] w-12 h-16 rounded-lg bg-[#ff87a6]/35" />
           </div>
         </div>
-      </header>
+        <div
+          className={`absolute inset-0 ${
+            isSlate
+              ? 'bg-gradient-to-b from-[#495877]/35 via-[#3d4b66]/25 to-[#2b354b]/60'
+              : 'bg-gradient-to-b from-[#10382b]/35 via-[#0d2d23]/25 to-[#071c15]/60'
+          }`}
+        />
+      </div>
 
-      {/* Main Horizontal 2-Column Content (Zero Scroll!) */}
-      <main
-        className={`flex-1 min-h-0 w-full max-w-6xl mx-auto safe-area-x grid grid-cols-12 items-center ${
-          compact ? 'gap-3 py-1' : 'px-4 sm:px-6 gap-8 py-4'
+      {/* Minimal Floating Top-Right Utility Controls */}
+      <div
+        className={`fixed z-20 flex items-center gap-1.5 ${
+          compact ? 'top-2 right-2.5' : 'top-4 right-5'
         }`}
       >
-        {/* Left: Brand Hero + Instant Sculpted Guest Entry */}
-        <section className={`col-span-6 ${compact ? 'space-y-2.5' : 'space-y-6'}`}>
-          <div className={compact ? 'space-y-1' : 'space-y-2.5'}>
-            <div className="flex items-center gap-2">
-              <img
-                src="/icons/find-room.png"
-                alt=""
-                width={512}
-                height={512}
-                className={`object-contain drop-shadow-md ${compact ? 'w-7 h-7' : 'w-11 h-11'}`}
-              />
-              <p
-                className={`font-extrabold uppercase tracking-widest text-[#74c0fc] ${
-                  compact ? 'text-[10px]' : 'text-xs'
-                }`}
-              >
-                Capsa Banting • Web Card Parlor
-              </p>
-            </div>
-            <h1
-              className={`font-black leading-tight text-white ${
-                compact ? 'text-lg sm:text-xl' : 'text-3xl sm:text-4xl'
-              }`}
-            >
-              {lang === 'id'
-                ? 'Main Capsa Banting langsung di browser.'
-                : 'Play Capsa Banting right in your browser.'}
-            </h1>
-            {!compact && (
-              <p className="text-[#cfdcf5] text-sm sm:text-base leading-relaxed">
-                {lang === 'id'
-                  ? 'Masuk meja dalam hitungan detik melawan bot pintar atau buat room privat untuk main bareng teman secara real-time.'
-                  : 'Jump into a table in seconds against smart bots or open a private room to play live with friends.'}
-              </p>
-            )}
-          </div>
-
-          <div
-            className={`glass-panel rounded-3xl ${
-              compact ? 'p-3 space-y-2' : 'p-5 space-y-3.5'
-            }`}
-          >
-            <div className="flex items-center justify-between">
-              <h2 className={`font-extrabold text-white ${compact ? 'text-xs' : 'text-sm'}`}>
-                {lang === 'id' ? 'Mulai Cepat (Mode Tamu)' : 'Quick Start (Guest Mode)'}
-              </h2>
-              <span className="text-[10px] font-black text-[#ffe399] inline-flex items-center gap-1 rounded-full bg-[#242e42]/80 border border-white/15 px-2 py-0.5">
-                <img
-                  src="/icons/chip-gold.png"
-                  alt=""
-                  width={512}
-                  height={512}
-                  className="w-3.5 h-3.5 object-contain"
-                />
-                +100K Chips
-              </span>
-            </div>
-            <div className="flex gap-2">
-              <div className="flex-1 min-w-0">
-                <label htmlFor="guest-name" className="sr-only">
-                  {lang === 'id' ? 'Nama Panggilan (opsional)' : 'Nickname (optional)'}
-                </label>
-                <input
-                  id="guest-name"
-                  type="text"
-                  maxLength={20}
-                  value={guestName}
-                  onChange={(e) => setGuestName(e.target.value)}
-                  placeholder={lang === 'id' ? 'Nama panggilan (opsional)' : 'Nickname (optional)'}
-                  className={`w-full sculpt-input rounded-2xl ${
-                    compact ? 'min-h-[34px] px-3 text-xs' : 'min-h-[44px] px-4 text-sm'
-                  }`}
-                />
-              </div>
-              <button
-                type="button"
-                disabled={loading}
-                onClick={handleGuest}
-                className={`sculpt-btn-cyan rounded-2xl text-[#0f2033] font-black disabled:opacity-50 shrink-0 ${
-                  compact ? 'min-h-[34px] px-3.5 text-xs' : 'min-h-[44px] px-5 text-sm'
-                }`}
-              >
-                {loading ? '...' : t.guestCta}
-              </button>
-            </div>
-          </div>
-        </section>
-
-        {/* Right: Sculpted Glass Email / Google Auth Card */}
-        <section
-          className={`col-span-6 glass-panel rounded-3xl ${
-            compact ? 'p-3 space-y-2 max-h-full overflow-y-auto no-scrollbar' : 'p-6 space-y-4'
+        <InstallPwaButton compact={compact} />
+        <button
+          type="button"
+          onClick={toggleTableTheme}
+          className={`sculpt-btn rounded-full font-bold text-[#dbe6ff] ${
+            compact ? 'min-h-[26px] px-2.5 text-[10px]' : 'min-h-[32px] px-3 text-xs'
           }`}
         >
-          <div className="flex items-center justify-between border-b border-white/15">
-            <div className="flex gap-4">
-              <button
-                type="button"
-                onClick={() => {
-                  setTab('login');
-                  setError(null);
-                }}
-                className={`font-extrabold border-b-2 transition-colors ${
-                  compact ? 'pb-1.5 text-xs' : 'pb-2.5 text-sm'
-                } ${
-                  tab === 'login'
-                    ? 'border-[#63e6be] text-white'
-                    : 'border-transparent text-white/55 hover:text-white/90'
-                }`}
-              >
-                {t.loginTab}
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  setTab('register');
-                  setError(null);
-                }}
-                className={`font-extrabold border-b-2 transition-colors ${
-                  compact ? 'pb-1.5 text-xs' : 'pb-2.5 text-sm'
-                } ${
-                  tab === 'register'
-                    ? 'border-[#63e6be] text-white'
-                    : 'border-transparent text-white/55 hover:text-white/90'
-                }`}
-              >
-                {t.registerTab}
-              </button>
-            </div>
+          {isSlate ? 'Slate' : 'Emerald'}
+        </button>
+        {compact && (
+          <button
+            type="button"
+            onClick={() =>
+              void (viewport.isFullscreen
+                ? viewport.exitFullscreen()
+                : viewport.enterLandscapeFullscreen())
+            }
+            className="sculpt-btn min-h-[26px] px-2.5 rounded-full text-[10px] font-bold text-[#63e6be]"
+          >
+            {viewport.isFullscreen ? 'Exit FS' : 'Full'}
+          </button>
+        )}
+        <div className="flex items-center gap-0.5 rounded-full bg-[#242e42]/75 p-0.5 border border-white/15">
+          <button
+            type="button"
+            onClick={() => setLang('id')}
+            className={`px-2 py-0.5 text-[10px] font-black rounded-full transition-colors ${
+              lang === 'id'
+                ? 'bg-gradient-to-r from-[#63e6be] to-[#50b8f7] text-[#0f2033]'
+                : 'text-white/70 hover:text-white'
+            }`}
+          >
+            ID
+          </button>
+          <button
+            type="button"
+            onClick={() => setLang('en')}
+            className={`px-2 py-0.5 text-[10px] font-black rounded-full transition-colors ${
+              lang === 'en'
+                ? 'bg-gradient-to-r from-[#63e6be] to-[#50b8f7] text-[#0f2033]'
+                : 'text-white/70 hover:text-white'
+            }`}
+          >
+            EN
+          </button>
+        </div>
+      </div>
 
-            <button
-              type="button"
-              disabled={loading}
-              onClick={handleGoogle}
-              className={`sculpt-btn rounded-full font-bold text-[#eef3ff] mb-1 ${
-                compact ? 'px-2.5 py-1 text-[10px]' : 'px-3.5 py-1.5 text-xs'
+      {/* Centered Vertical Composition (Emblem -> Airy Title -> Frosted Auth Card) */}
+      <main
+        className={`relative z-10 w-full flex flex-col items-center justify-center px-3 safe-area-x ${
+          compact ? 'gap-1.5' : 'gap-4'
+        }`}
+      >
+        {/* Top Orbital Circular Brand Crest */}
+        <div className="flex flex-col items-center">
+          <div
+            className={`relative flex items-center justify-center ${
+              compact ? 'w-11 h-11' : 'w-16 h-16'
+            }`}
+          >
+            {/* Segmented tech orbital ring matching reference emblem */}
+            <svg
+              viewBox="0 0 80 80"
+              className="absolute inset-0 w-full h-full text-white/70 drop-shadow-[0_2px_10px_rgba(140,185,255,0.35)]"
+              fill="none"
+              aria-hidden="true"
+            >
+              <circle
+                cx="40"
+                cy="40"
+                r="34"
+                stroke="currentColor"
+                strokeWidth="2.2"
+                strokeDasharray="48 12 28 14 42 12"
+                strokeLinecap="round"
+              />
+              <circle cx="40" cy="40" r="27" stroke="currentColor" strokeWidth="1" opacity="0.4" />
+            </svg>
+            <div
+              className={`rounded-full bg-[#3a4763]/75 backdrop-blur-md flex items-center justify-center overflow-hidden shadow-inner ${
+                compact ? 'w-7 h-7 p-1' : 'w-11 h-11 p-1.5'
               }`}
             >
-              Google
-            </button>
+              <img
+                src="/icons/chip-gold.png"
+                alt="Arxenova Cards"
+                width={512}
+                height={512}
+                className="w-full h-full object-contain drop-shadow"
+              />
+            </div>
           </div>
 
-          {error && (
-            <div
-              role="alert"
-              className="rounded-xl bg-[#d4447c]/25 border border-[#ff87a6]/60 px-3 py-1.5 text-[11px] font-semibold text-[#ffe0eb]"
-            >
-              {error}
-            </div>
-          )}
+          <h1
+            className={`font-light tracking-wide text-white/95 drop-shadow-sm ${
+              compact ? 'text-lg mt-0.5' : 'text-3xl mt-2'
+            }`}
+          >
+            {headingText}
+          </h1>
+        </div>
 
-          <form onSubmit={handleEmailAuth} className={compact ? 'space-y-2' : 'space-y-3.5'}>
-            <div className={tab === 'register' && compact ? 'grid grid-cols-2 gap-2' : 'space-y-2'}>
-              {tab === 'register' && (
+        {/* Centered Frosted Glass Card with Recessed CTA Footer */}
+        <form
+          onSubmit={handleSubmit}
+          className={`ref-glass-card rounded-2xl w-full overflow-hidden ${
+            compact ? 'max-w-[460px]' : 'max-w-[400px]'
+          }`}
+        >
+          {/* Upper Form Area */}
+          <div className={compact ? 'px-4 pt-2.5 pb-2 space-y-2' : 'px-6 pt-5 pb-4 space-y-3.5'}>
+            {/* Subtle Mode Switcher Pills */}
+            <div className="flex items-center justify-center gap-1 rounded-full bg-[#263147]/55 border border-white/10 p-0.5">
+              {(
+                [
+                  ['login', lang === 'id' ? 'Masuk' : 'Sign In'],
+                  ['register', lang === 'id' ? 'Daftar' : 'Sign Up'],
+                  ['guest', lang === 'id' ? 'Tamu (+100K)' : 'Guest (+100K)'],
+                ] as const
+              ).map(([m, label]) => (
+                <button
+                  key={m}
+                  type="button"
+                  onClick={() => switchMode(m)}
+                  className={`flex-1 rounded-full font-bold transition-all ${
+                    compact ? 'py-1 text-[10px]' : 'py-1.5 text-xs'
+                  } ${
+                    mode === m
+                      ? 'bg-white/18 text-white shadow-sm'
+                      : 'text-white/60 hover:text-white/90'
+                  }`}
+                >
+                  {label}
+                </button>
+              ))}
+            </div>
+
+            {error && (
+              <div
+                role="alert"
+                className="rounded-xl bg-[#d4447c]/28 border border-[#ff87a6]/60 px-3 py-1.5 text-[11px] font-semibold text-[#ffe0eb] text-center"
+              >
+                {error}
+              </div>
+            )}
+
+            {/* LOGIN FORM (Username or Email + Password) */}
+            {mode === 'login' && (
+              <div className={compact ? 'space-y-1.5' : 'space-y-3'}>
                 <div>
-                  <label
-                    htmlFor="reg-name"
-                    className={`block font-bold text-[#d4e1fb] ${
-                      compact ? 'text-[10px] mb-0.5' : 'text-xs mb-1'
-                    }`}
-                  >
-                    {lang === 'id' ? 'Nama' : 'Name'}
+                  <label htmlFor="auth-identifier" className="sr-only">
+                    {lang === 'id' ? 'Username atau Email' : 'Username or Email'}
                   </label>
                   <input
-                    id="reg-name"
+                    id="auth-identifier"
                     type="text"
                     required
-                    minLength={2}
-                    maxLength={24}
-                    value={displayName}
-                    onChange={(e) => setDisplayName(e.target.value)}
-                    className={`w-full sculpt-input rounded-2xl ${
-                      compact ? 'min-h-[32px] px-3 text-xs' : 'min-h-[42px] px-3.5 text-sm'
+                    autoComplete="username"
+                    value={identifier}
+                    onChange={(e) => setIdentifier(e.target.value)}
+                    placeholder={
+                      lang === 'id' ? 'Username atau Email' : 'Username or Email'
+                    }
+                    className={`w-full ref-input-filled rounded-xl text-center font-medium ${
+                      compact ? 'h-9 px-3 text-xs' : 'h-11 px-4 text-sm'
                     }`}
                   />
                 </div>
-              )}
-
-              <div>
-                <label
-                  htmlFor="auth-email"
-                  className={`block font-bold text-[#d4e1fb] ${
-                    compact ? 'text-[10px] mb-0.5' : 'text-xs mb-1'
+                <div>
+                  <label htmlFor="auth-pass" className="sr-only">
+                    Password
+                  </label>
+                  <input
+                    id="auth-pass"
+                    type="password"
+                    required
+                    minLength={6}
+                    autoComplete="current-password"
+                    value={password}
+                    onChange={(e) => setPassword(e.target.value)}
+                    placeholder="Password"
+                    className={`w-full ref-input-outline rounded-xl text-center font-medium ${
+                      compact ? 'h-9 px-3 text-xs' : 'h-11 px-4 text-sm'
+                    }`}
+                  />
+                </div>
+                <p
+                  className={`text-center text-[#c7d4ec]/80 leading-snug ${
+                    compact ? 'text-[10px]' : 'text-xs pt-0.5'
                   }`}
                 >
-                  Email
-                </label>
-                <input
-                  id="auth-email"
-                  type="email"
-                  required
-                  value={email}
-                  onChange={(e) => setEmail(e.target.value)}
-                  className={`w-full sculpt-input rounded-2xl ${
-                    compact ? 'min-h-[32px] px-3 text-xs' : 'min-h-[42px] px-3.5 text-sm'
-                  }`}
-                />
+                  {lang === 'id' ? 'Belum punya akun Arxenova? ' : "Don't have an account? "}
+                  <button
+                    type="button"
+                    onClick={() => switchMode('register')}
+                    className="text-[#69c2ff] hover:text-[#98d8ff] font-semibold hover:underline"
+                  >
+                    {lang === 'id' ? 'Daftar sekarang' : 'Create one'}
+                  </button>
+                  {' • '}
+                  <button
+                    type="button"
+                    onClick={() => switchMode('guest')}
+                    className="text-[#63e6be] hover:underline font-semibold"
+                  >
+                    {lang === 'id' ? 'Coba Tamu' : 'Try Guest'}
+                  </button>
+                </p>
               </div>
-            </div>
-
-            <div>
-              <label
-                htmlFor="auth-pass"
-                className={`block font-bold text-[#d4e1fb] ${
-                  compact ? 'text-[10px] mb-0.5' : 'text-xs mb-1'
-                }`}
-              >
-                Password
-              </label>
-              <input
-                id="auth-pass"
-                type="password"
-                required
-                minLength={6}
-                value={password}
-                onChange={(e) => setPassword(e.target.value)}
-                className={`w-full sculpt-input rounded-2xl ${
-                  compact ? 'min-h-[32px] px-3 text-xs' : 'min-h-[42px] px-3.5 text-sm'
-                }`}
-              />
-            </div>
-
-            {tab === 'register' && (
-              <label
-                className={`flex items-start gap-2 text-[#d4e1fb] ${
-                  compact ? 'text-[10px] leading-tight' : 'text-xs'
-                }`}
-              >
-                <input
-                  type="checkbox"
-                  checked={isAdultConfirmed}
-                  onChange={(e) => setIsAdultConfirmed(e.target.checked)}
-                  className="mt-0.5 w-3.5 h-3.5 accent-[#63e6be] shrink-0"
-                />
-                <span>
-                  {lang === 'id'
-                    ? 'Saya berusia 17+ dan paham game ini memakai chip virtual tanpa uang asli.'
-                    : 'I am 17+ and understand this uses virtual chips only.'}
-                </span>
-              </label>
             )}
 
+            {/* REGISTER FORM (Username + Display Name + Email + Password) */}
+            {mode === 'register' && (
+              <div className={compact ? 'space-y-1.5' : 'space-y-2.5'}>
+                <div className="grid grid-cols-2 gap-2">
+                  <div>
+                    <label htmlFor="reg-username" className="sr-only">
+                      Username
+                    </label>
+                    <input
+                      id="reg-username"
+                      type="text"
+                      required
+                      minLength={3}
+                      maxLength={20}
+                      autoComplete="username"
+                      value={username}
+                      onChange={(e) =>
+                        setUsername(e.target.value.toLowerCase().replace(/[^a-z0-9_]/g, ''))
+                      }
+                      placeholder="Username"
+                      className={`w-full ref-input-filled rounded-xl text-center font-medium ${
+                        compact ? 'h-8 px-2.5 text-xs' : 'h-10 px-3 text-sm'
+                      }`}
+                    />
+                  </div>
+                  <div>
+                    <label htmlFor="reg-name" className="sr-only">
+                      {lang === 'id' ? 'Nama Tampilan' : 'Display Name'}
+                    </label>
+                    <input
+                      id="reg-name"
+                      type="text"
+                      required
+                      minLength={2}
+                      maxLength={24}
+                      value={displayName}
+                      onChange={(e) => setDisplayName(e.target.value)}
+                      placeholder={lang === 'id' ? 'Nama Tampilan' : 'Display Name'}
+                      className={`w-full ref-input-filled rounded-xl text-center font-medium ${
+                        compact ? 'h-8 px-2.5 text-xs' : 'h-10 px-3 text-sm'
+                      }`}
+                    />
+                  </div>
+                </div>
+                <div className="grid grid-cols-2 gap-2">
+                  <div>
+                    <label htmlFor="reg-email" className="sr-only">
+                      Email
+                    </label>
+                    <input
+                      id="reg-email"
+                      type="email"
+                      required
+                      autoComplete="email"
+                      value={email}
+                      onChange={(e) => setEmail(e.target.value)}
+                      placeholder="Email"
+                      className={`w-full ref-input-outline rounded-xl text-center font-medium ${
+                        compact ? 'h-8 px-2.5 text-xs' : 'h-10 px-3 text-sm'
+                      }`}
+                    />
+                  </div>
+                  <div>
+                    <label htmlFor="reg-pass" className="sr-only">
+                      Password
+                    </label>
+                    <input
+                      id="reg-pass"
+                      type="password"
+                      required
+                      minLength={6}
+                      autoComplete="new-password"
+                      value={password}
+                      onChange={(e) => setPassword(e.target.value)}
+                      placeholder="Password (min. 6)"
+                      className={`w-full ref-input-outline rounded-xl text-center font-medium ${
+                        compact ? 'h-8 px-2.5 text-xs' : 'h-10 px-3 text-sm'
+                      }`}
+                    />
+                  </div>
+                </div>
+                <label
+                  className={`flex items-center justify-center gap-2 text-[#c7d4ec]/85 ${
+                    compact ? 'text-[10px]' : 'text-[11px]'
+                  }`}
+                >
+                  <input
+                    type="checkbox"
+                    checked={isAdultConfirmed}
+                    onChange={(e) => setIsAdultConfirmed(e.target.checked)}
+                    className="w-3.5 h-3.5 accent-[#63e6be] shrink-0"
+                  />
+                  <span>
+                    {lang === 'id' ? (
+                      <>
+                        Saya 17+ &amp; paham chip bersifat{' '}
+                        <span className="text-[#69c2ff] font-semibold">virtual</span>
+                      </>
+                    ) : (
+                      <>
+                        I am 17+ &amp; agree chips are{' '}
+                        <span className="text-[#69c2ff] font-semibold">virtual only</span>
+                      </>
+                    )}
+                  </span>
+                </label>
+              </div>
+            )}
+
+            {/* GUEST PLAY FORM */}
+            {mode === 'guest' && (
+              <div className={compact ? 'space-y-1.5' : 'space-y-3'}>
+                <div>
+                  <label htmlFor="guest-name" className="sr-only">
+                    {lang === 'id' ? 'Nama Panggilan (opsional)' : 'Nickname (optional)'}
+                  </label>
+                  <input
+                    id="guest-name"
+                    type="text"
+                    maxLength={20}
+                    value={guestName}
+                    onChange={(e) => setGuestName(e.target.value)}
+                    placeholder={
+                      lang === 'id' ? 'Nama panggilan (opsional)' : 'Nickname (optional)'
+                    }
+                    className={`w-full ref-input-filled rounded-xl text-center font-medium ${
+                      compact ? 'h-9 px-3 text-xs' : 'h-11 px-4 text-sm'
+                    }`}
+                  />
+                </div>
+                <p
+                  className={`text-center text-[#c7d4ec]/85 leading-snug ${
+                    compact ? 'text-[10px]' : 'text-xs'
+                  }`}
+                >
+                  {lang === 'id' ? 'Langsung dapat ' : 'Instant '}
+                  <span className="text-[#ffe6a3] font-bold">+100.000 Chips</span>
+                  {lang === 'id' ? ' virtual gratis • ' : ' free virtual chips • '}
+                  <button
+                    type="button"
+                    onClick={() => switchMode('register')}
+                    className="text-[#69c2ff] hover:underline font-semibold"
+                  >
+                    {lang === 'id' ? 'Daftar akun permanen' : 'Register account'}
+                  </button>
+                </p>
+              </div>
+            )}
+          </div>
+
+          {/* Recessed Frosted Footer Bar with Glowing Centered CTA Button (exact reference layout) */}
+          <div
+            className={`bg-white/[0.06] border-t border-white/10 flex items-center justify-center ${
+              compact ? 'py-2 px-4' : 'py-4 px-6'
+            }`}
+          >
             <button
               type="submit"
               disabled={loading}
-              className={`w-full sculpt-btn rounded-2xl text-white font-black disabled:opacity-50 ${
-                compact ? 'min-h-[34px] text-xs' : 'min-h-[44px] text-sm'
+              data-sfx="enter_game"
+              className={`ref-cta-btn rounded-xl font-extrabold uppercase tracking-wider text-white drop-shadow-sm disabled:opacity-50 ${
+                compact ? 'min-w-[132px] h-8 px-5 text-[11px]' : 'min-w-[152px] h-10 px-6 text-xs'
               }`}
             >
-              {loading ? '...' : tab === 'register' ? t.registerTab : t.loginTab}
+              {ctaLabel}
             </button>
-          </form>
-        </section>
+          </div>
+        </form>
       </main>
 
+      {/* Subtle Bottom Disclaimer */}
       <footer
-        className={`w-full border-t border-white/10 bg-[#1e2636]/55 text-center text-white/65 shrink-0 ${
-          compact ? 'py-1.5 px-3 text-[10px]' : 'py-2.5 px-4 text-xs'
+        className={`fixed bottom-1.5 inset-x-0 text-center text-white/45 pointer-events-none px-4 ${
+          compact ? 'text-[9px]' : 'text-[11px]'
         }`}
       >
-        {t.disclaimer}
+        Arxenova Cards • {t.disclaimer}
       </footer>
     </div>
   );

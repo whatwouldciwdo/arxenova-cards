@@ -1,6 +1,9 @@
 import type {
+  FriendEntry,
+  FriendshipStatus,
   LeaderboardEntry,
   PlayerReport,
+  PublicPlayerProfile,
   ReportReason,
   RoomSummary,
   UserProfile,
@@ -35,6 +38,7 @@ export const api = {
   },
   register(input: {
     displayName: string;
+    username: string;
     email: string;
     password: string;
     isAdultConfirmed: boolean;
@@ -44,7 +48,7 @@ export const api = {
       body: JSON.stringify(input),
     });
   },
-  login(input: { email: string; password: string }) {
+  login(input: { identifier: string; password: string }) {
     return request<{ token: string; user: UserProfile }>('/api/auth/login', {
       method: 'POST',
       body: JSON.stringify(input),
@@ -58,10 +62,45 @@ export const api = {
   getMe(token: string) {
     return request<{ user: UserProfile }>('/api/me', {}, token);
   },
-  updateProfile(token: string, input: { displayName?: string; avatar?: string }) {
+  updateProfile(token: string, input: { displayName?: string; username?: string; avatar?: string }) {
     return request<{ user: UserProfile }>(
       '/api/me/profile',
       { method: 'PATCH', body: JSON.stringify(input) },
+      token,
+    );
+  },
+  searchPlayers(token: string, q = '') {
+    const qs = q.trim() ? `?q=${encodeURIComponent(q.trim())}` : '';
+    return request<{ players: PublicPlayerProfile[] }>(`/api/players/search${qs}`, {}, token);
+  },
+  getPlayerProfile(token: string, userId: string) {
+    return request<{ player: PublicPlayerProfile }>(
+      `/api/players/${encodeURIComponent(userId)}`,
+      {},
+      token,
+    );
+  },
+  listFriends(token: string) {
+    return request<{ friends: FriendEntry[] }>('/api/friends', {}, token);
+  },
+  sendFriendRequest(token: string, input: { targetUserId?: string; username?: string }) {
+    return request<{ status: FriendshipStatus; autoAccepted?: boolean }>(
+      '/api/friends/request',
+      { method: 'POST', body: JSON.stringify(input) },
+      token,
+    );
+  },
+  respondFriendRequest(token: string, requesterId: string, accept: boolean) {
+    return request<{ status: FriendshipStatus }>(
+      '/api/friends/respond',
+      { method: 'POST', body: JSON.stringify({ requesterId, accept }) },
+      token,
+    );
+  },
+  removeFriend(token: string, targetUserId: string) {
+    return request<{ status: 'none' }>(
+      `/api/friends/${encodeURIComponent(targetUserId)}`,
+      { method: 'DELETE' },
       token,
     );
   },

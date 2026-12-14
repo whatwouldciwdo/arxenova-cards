@@ -60,6 +60,7 @@ export function createCapsaState(
   const seats: CapsaSeatInternal[] = players.map((p, idx) => ({
     seatIndex: idx,
     playerId: p.playerId,
+    username: p.username,
     displayName: p.displayName,
     avatar: p.avatar,
     isBot: p.isBot,
@@ -678,6 +679,7 @@ export function toCapsaClientState(
     seats: state.seats.map((s) => ({
       seatIndex: s.seatIndex,
       playerId: s.playerId,
+      username: s.username,
       displayName: s.displayName,
       avatar: s.avatar,
       isBot: s.isBot,

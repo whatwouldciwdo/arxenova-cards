@@ -8,6 +8,7 @@ import type {
   CardsShownEventData,
   ChatMessage,
   ClientToServerEvents,
+  FriendEntry,
   RoomMode,
   ServerToClientEvents,
   ShowCardCategory,
@@ -36,6 +37,7 @@ interface AppState {
   socket: TypedClientSocket | null;
   socketConnected: boolean;
   activeRoom: ActiveRoom | null;
+  friends: FriendEntry[];
   chatMessages: ChatMessage[];
   shownCardsEvent: CardsShownEventData | null;
   shownCategoriesThisRound: ShowCardCategory[];
@@ -61,6 +63,7 @@ interface AppState {
   setBlockedUserIds: (blockedUserIds: string[]) => void;
   logout: () => void;
   refreshUser: () => Promise<void>;
+  refreshFriends: () => Promise<void>;
 
   connectSocket: (token: string) => void;
   createRoom: (opts: {
@@ -94,6 +97,7 @@ export const useAppStore = create<AppState>((set, get) => ({
   socket: null,
   socketConnected: false,
   activeRoom: null,
+  friends: [],
   chatMessages: [],
   shownCardsEvent: null,
   shownCategoriesThisRound: [],
@@ -144,9 +148,10 @@ export const useAppStore = create<AppState>((set, get) => ({
       const { user } = await api.getMe(token);
       set({ user, authLoading: false });
       get().connectSocket(token);
+      void get().refreshFriends();
     } catch {
       localStorage.removeItem(TOKEN_KEY);
-      set({ token: null, user: null, authLoading: false });
+      set({ token: null, user: null, friends: [], authLoading: false });
     }
   },
 
@@ -154,6 +159,7 @@ export const useAppStore = create<AppState>((set, get) => ({
     localStorage.setItem(TOKEN_KEY, token);
     set({ token, user, authLoading: false });
     get().connectSocket(token);
+    void get().refreshFriends();
   },
 
   setUserProfile: (user) => {
@@ -173,6 +179,7 @@ export const useAppStore = create<AppState>((set, get) => ({
       socket: null,
       socketConnected: false,
       activeRoom: null,
+      friends: [],
       chatMessages: [],
       shownCardsEvent: null,
       shownCategoriesThisRound: [],
@@ -185,6 +192,17 @@ export const useAppStore = create<AppState>((set, get) => ({
     try {
       const { user } = await api.getMe(token);
       set({ user });
+    } catch {
+      // ignore transient error
+    }
+  },
+
+  refreshFriends: async () => {
+    const token = get().token;
+    if (!token) return;
+    try {
+      const { friends } = await api.listFriends(token);
+      set({ friends });
     } catch {
       // ignore transient error
     }
@@ -287,6 +305,23 @@ export const useAppStore = create<AppState>((set, get) => ({
       }
     });
 
+    socket.on('social:notice', (notice) => {
+      void get().refreshFriends();
+      if (notice.type === 'friend_request') {
+        get().showToast(
+          get().lang === 'id'
+            ? `${notice.fromDisplayName} (@${notice.fromUsername}) mengirim permintaan pertemanan!`
+            : `${notice.fromDisplayName} (@${notice.fromUsername}) sent you a friend request!`,
+        );
+      } else if (notice.type === 'friend_accepted') {
+        get().showToast(
+          get().lang === 'id'
+            ? `${notice.fromDisplayName} (@${notice.fromUsername}) menerima permintaan pertemananmu!`
+            : `${notice.fromDisplayName} (@${notice.fromUsername}) accepted your friend request!`,
+        );
+      }
+    });
+
     socket.on('error:notice', ({ message }) => {
       get().showToast(message);
     });
@@ -377,6 +412,7 @@ export const useAppStore = create<AppState>((set, get) => ({
     }
     set({
       activeRoom: null,
+      friends: [],
       chatMessages: [],
       shownCardsEvent: null,
       shownCategoriesThisRound: [],

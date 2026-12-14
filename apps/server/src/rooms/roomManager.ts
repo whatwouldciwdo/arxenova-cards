@@ -20,6 +20,7 @@ import {
   RoomMode,
   RoomSummary,
   ServerToClientEvents,
+  SocialNotice,
   startCapsaRound,
   submitPrePlayShowDecision,
   toCapsaClientState,
@@ -43,6 +44,7 @@ const BLOCKED_WORDS = ['anjing', 'bangsat', 'kontol', 'memek', 'tolol', 'goblok'
 
 interface RoomMember {
   playerId: string;
+  username?: string;
   displayName: string;
   avatar: string;
   isBot: boolean;
@@ -121,19 +123,38 @@ export class RoomManager {
     }
   }
 
-  notifyProfileUpdated(userId: string, displayName: string, avatar: string): void {
+  getOnlineUserIds(): Set<string> {
+    return new Set(this.userSockets.keys());
+  }
+
+  notifySocialEvent(userId: string, notice: SocialNotice): void {
+    const sockets = this.userSockets.get(userId);
+    if (!sockets) return;
+    for (const sid of sockets) {
+      this.io.to(sid).emit('social:notice', notice);
+    }
+  }
+
+  notifyProfileUpdated(
+    userId: string,
+    displayName: string,
+    avatar: string,
+    username?: string,
+  ): void {
     const room = this.getUserRoom(userId);
     if (!room) return;
     const member = room.members.find((m) => m.playerId === userId);
     if (member) {
       member.displayName = displayName;
       member.avatar = avatar;
+      if (username !== undefined) member.username = username;
     }
     if (room.engine) {
       const seat = room.engine.seats.find((s) => s.playerId === userId);
       if (seat) {
         seat.displayName = displayName;
         seat.avatar = avatar;
+        if (username !== undefined) seat.username = username;
       }
     }
     this.broadcastRoomState(room);
@@ -224,6 +245,7 @@ export class RoomManager {
           members: [
             {
               playerId: freshUser.id,
+              username: freshUser.username,
               displayName: freshUser.displayName,
               avatar: freshUser.avatar,
               isBot: false,
@@ -305,6 +327,7 @@ export class RoomManager {
         const freshUser = (await this.db.getUserById(user.id)) ?? user;
         room.members.push({
           playerId: freshUser.id,
+          username: freshUser.username,
           displayName: freshUser.displayName,
           avatar: freshUser.avatar,
           isBot: false,
@@ -368,6 +391,7 @@ export class RoomManager {
           const freshUser = (await this.db.getUserById(user.id)) ?? user;
           openRoom.members.push({
             playerId: freshUser.id,
+            username: freshUser.username,
             displayName: freshUser.displayName,
             avatar: freshUser.avatar,
             isBot: false,
@@ -404,6 +428,7 @@ export class RoomManager {
           members: [
             {
               playerId: freshUser.id,
+              username: freshUser.username,
               displayName: freshUser.displayName,
               avatar: freshUser.avatar,
               isBot: false,
@@ -785,6 +810,7 @@ export class RoomManager {
   private startRoomGame(room: CapsaRoom): void {
     const players: CapsaPlayerInput[] = room.members.slice(0, 4).map((m) => ({
       playerId: m.playerId,
+      username: m.username,
       displayName: m.displayName,
       avatar: m.avatar,
       isBot: m.isBot,
@@ -1016,6 +1042,7 @@ export class RoomManager {
         seats: room.members.map((m, idx) => ({
           seatIndex: idx,
           playerId: m.playerId,
+          username: m.username,
           displayName: m.displayName,
           avatar: m.avatar,
           isBot: m.isBot,

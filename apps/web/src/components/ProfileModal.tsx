@@ -1,4 +1,5 @@
 import { FormEvent, useEffect, useState } from 'react';
+import { createPortal } from 'react-dom';
 import type { WalletTransaction } from '@arxenova/engine';
 import { api } from '../lib/api';
 import { useAppStore } from '../store/useAppStore';
@@ -11,6 +12,7 @@ export function ProfileModal({ compact, onClose }: { compact: boolean; onClose: 
   const { user, token, lang, setUserProfile, setBlockedUserIds, showToast } = useAppStore();
   const [tab, setTab] = useState<ProfileTab>('stats');
   const [displayName, setDisplayName] = useState(user?.displayName ?? '');
+  const [username, setUsername] = useState(user?.username ?? '');
   const [avatar, setAvatar] = useState(user?.avatar ?? '');
   const [saving, setSaving] = useState(false);
 
@@ -20,6 +22,7 @@ export function ProfileModal({ compact, onClose }: { compact: boolean; onClose: 
   useEffect(() => {
     if (user) {
       setDisplayName(user.displayName);
+      setUsername(user.username);
       setAvatar(user.avatar);
     }
   }, [user?.id]);
@@ -55,7 +58,7 @@ export function ProfileModal({ compact, onClose }: { compact: boolean; onClose: 
     if (!token || saving) return;
     setSaving(true);
     try {
-      const res = await api.updateProfile(token, { displayName, avatar });
+      const res = await api.updateProfile(token, { displayName, username, avatar });
       setUserProfile(res.user);
       showToast(lang === 'id' ? 'Profil berhasil diperbarui!' : 'Profile updated!');
     } catch (err) {
@@ -76,12 +79,15 @@ export function ProfileModal({ compact, onClose }: { compact: boolean; onClose: 
     }
   }
 
-  return (
+  const modal = (
     <div
       role="dialog"
       aria-modal="true"
       aria-labelledby="profile-modal-title"
-      className="fixed inset-0 z-50 bg-black/60 backdrop-blur-sm flex items-center justify-center p-2.5"
+      onClick={(e) => {
+        if (e.target === e.currentTarget) onClose();
+      }}
+      className="fixed inset-0 z-[70] bg-black/60 backdrop-blur-sm flex items-center justify-center p-2.5 text-[#f1f5ff]"
     >
       <div
         className={`glass-panel rounded-3xl w-full max-w-2xl max-h-[90dvh] flex flex-col overflow-hidden ${
@@ -113,7 +119,8 @@ export function ProfileModal({ compact, onClose }: { compact: boolean; onClose: 
                 )}
               </h2>
               <p className="text-[11px] text-[#bfd0f0] truncate">
-                Lv.{user.level} • {user.type === 'registered' ? user.email : 'Akun Tamu'} •{' '}
+                <span className="text-[#63e6be] font-bold">@{user.username}</span> • Lv.{user.level}{' '}
+                • {user.type === 'registered' ? user.email : 'Akun Tamu'} •{' '}
                 <span className="text-[#ffe6a3] font-bold">{user.chips.toLocaleString()} chips</span>
               </p>
             </div>
@@ -195,27 +202,48 @@ export function ProfileModal({ compact, onClose }: { compact: boolean; onClose: 
                 </div>
               </div>
 
-              {/* Right: Edit Name & Avatar Picker */}
-              <form onSubmit={handleSaveProfile} className="space-y-2.5">
+              {/* Right: Edit Name, Username & Avatar Picker */}
+              <form onSubmit={handleSaveProfile} className="space-y-2">
                 <p className="text-[10px] font-extrabold uppercase tracking-wider text-[#a5d8ff]">
-                  {lang === 'id' ? 'Ubah Nama & Avatar' : 'Edit Name & Avatar'}
+                  {lang === 'id' ? 'Ubah Nama, Username & Avatar' : 'Edit Profile & Avatar'}
                 </p>
-                <div>
-                  <label htmlFor="profile-name-input" className="sr-only">
-                    Nama Tampilan
-                  </label>
-                  <input
-                    id="profile-name-input"
-                    type="text"
-                    minLength={2}
-                    maxLength={24}
-                    value={displayName}
-                    onChange={(e) => setDisplayName(e.target.value)}
-                    placeholder="Nama tampilan (2-24 huruf)"
-                    className={`w-full sculpt-input rounded-2xl font-bold ${
-                      compact ? 'min-h-[32px] px-3 text-xs' : 'min-h-[40px] px-3.5 text-sm'
-                    }`}
-                  />
+                <div className="grid grid-cols-2 gap-1.5">
+                  <div>
+                    <label htmlFor="profile-name-input" className="block text-[9px] text-white/65 mb-0.5 font-bold">
+                      {lang === 'id' ? 'Nama Tampilan' : 'Display Name'}
+                    </label>
+                    <input
+                      id="profile-name-input"
+                      type="text"
+                      minLength={2}
+                      maxLength={24}
+                      value={displayName}
+                      onChange={(e) => setDisplayName(e.target.value)}
+                      placeholder="Nama tampilan"
+                      className={`w-full sculpt-input rounded-2xl font-bold ${
+                        compact ? 'min-h-[30px] px-2.5 text-xs' : 'min-h-[38px] px-3 text-sm'
+                      }`}
+                    />
+                  </div>
+                  <div>
+                    <label htmlFor="profile-username-input" className="block text-[9px] text-white/65 mb-0.5 font-bold">
+                      Username (@)
+                    </label>
+                    <input
+                      id="profile-username-input"
+                      type="text"
+                      minLength={3}
+                      maxLength={20}
+                      value={username}
+                      onChange={(e) =>
+                        setUsername(e.target.value.toLowerCase().replace(/[^a-z0-9_]/g, ''))
+                      }
+                      placeholder="username_unik"
+                      className={`w-full sculpt-input rounded-2xl font-bold ${
+                        compact ? 'min-h-[30px] px-2.5 text-xs' : 'min-h-[38px] px-3 text-sm'
+                      }`}
+                    />
+                  </div>
                 </div>
 
                 <div>
@@ -258,7 +286,7 @@ export function ProfileModal({ compact, onClose }: { compact: boolean; onClose: 
 
                 <button
                   type="submit"
-                  disabled={saving || displayName.trim().length < 2}
+                  disabled={saving || displayName.trim().length < 2 || username.trim().length < 3}
                   className={`w-full sculpt-btn-cyan rounded-2xl text-[#0f2033] font-black disabled:opacity-50 ${
                     compact ? 'min-h-[32px] text-xs' : 'min-h-[40px] text-sm'
                   }`}
@@ -345,6 +373,8 @@ export function ProfileModal({ compact, onClose }: { compact: boolean; onClose: 
       </div>
     </div>
   );
+
+  return typeof document !== 'undefined' ? createPortal(modal, document.body) : modal;
 }
 
 function StatBox({

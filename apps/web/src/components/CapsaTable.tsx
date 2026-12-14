@@ -17,6 +17,8 @@ import { copy } from '../lib/i18n';
 import { useViewportMode } from '../lib/useViewportMode';
 import { useAppStore } from '../store/useAppStore';
 import { PlayingCard } from './PlayingCard';
+import { PlayerProfileModal, PlayerProfileTarget } from './PlayerProfileModal';
+import { ProfileModal } from './ProfileModal';
 import { TurnGauge } from './TurnGauge';
 
 const QUICK_REACTIONS = ['Mantap!', 'Aduh!', 'Banting!', 'GG!'];
@@ -65,7 +67,6 @@ export function CapsaTable() {
     startRoom,
     leaveRoom,
     sendChat,
-    setBlockedUserIds,
     showToast,
   } = useAppStore();
 
@@ -98,8 +99,9 @@ export function CapsaTable() {
   const roundModalTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const clearFlightTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
-  // Multiplayer Report & Block UI state
-  const [playerMenuSeatIdx, setPlayerMenuSeatIdx] = useState<number | null>(null);
+  // In-table Player Profile (View Profile, Add Friend, Block, Report) UI state
+  const [profileTarget, setProfileTarget] = useState<PlayerProfileTarget | null>(null);
+  const [showMyProfile, setShowMyProfile] = useState(false);
   const [reportTarget, setReportTarget] = useState<{ playerId: string; displayName: string } | null>(
     null,
   );
@@ -248,7 +250,8 @@ export function CapsaTable() {
       if (e.key === 'Escape') {
         setMenuOpen(false);
         setChatOpen(false);
-        setPlayerMenuSeatIdx(null);
+        setProfileTarget(null);
+        setShowMyProfile(false);
         setReportTarget(null);
       }
     }
@@ -473,23 +476,26 @@ export function CapsaTable() {
   const visibleChatMessages = chatMessages.filter((m) => !blockedSet.has(m.senderId));
   const hiddenChatCount = chatMessages.length - visibleChatMessages.length;
 
-  async function handleToggleBlockPlayer(targetId: string, targetName: string) {
-    if (!token) return;
-    const currentlyBlocked = blockedSet.has(targetId);
-    try {
-      const res = currentlyBlocked
-        ? await api.unblockUser(token, targetId)
-        : await api.blockUser(token, targetId);
-      setBlockedUserIds(res.blockedUserIds);
-      setPlayerMenuSeatIdx(null);
-      showToast(
-        currentlyBlocked
-          ? `Blokir ${targetName} dibuka.`
-          : `${targetName} diblokir. Pesan chat-nya disembunyikan.`,
-      );
-    } catch (err) {
-      showToast(err instanceof Error ? err.message : 'Gagal memperbarui status blokir.');
-    }
+  const isMyPassed = state.phase === 'PLAYING' && state.tablePlay !== null && Boolean(mySeat?.hasPassed);
+
+  function openSeatProfile(seat: {
+    playerId: string;
+    username?: string;
+    displayName: string;
+    avatar: string;
+    chips: number;
+    isBot: boolean;
+    botDifficulty?: 'easy' | 'medium' | 'hard';
+  }) {
+    setProfileTarget({
+      playerId: seat.playerId,
+      username: seat.username,
+      displayName: seat.displayName,
+      avatar: seat.avatar,
+      chips: seat.chips,
+      isBot: seat.isBot,
+      botDifficulty: seat.botDifficulty,
+    });
   }
 
   async function handleSubmitReport(e: FormEvent) {
@@ -1014,6 +1020,28 @@ export function CapsaTable() {
                 </p>
               </div>
             )}
+
+            {/* Persistent bottom-edge PASS indicator for myself (stays until table clears!) */}
+            {isMyPassed && (
+              <div
+                className={`pointer-events-none absolute left-1/2 -translate-x-1/2 z-20 animate-show-reveal ${
+                  compact ? 'bottom-1.5' : 'bottom-3'
+                }`}
+              >
+                <span
+                  className={`inline-flex items-center gap-1.5 rounded-full bg-gradient-to-r from-[#f3709c] to-[#d4447c] border border-[#ffd2df]/75 text-white font-black tracking-wider shadow-[0_4px_14px_rgba(212,68,124,0.55)] whitespace-nowrap ${
+                    compact ? 'px-3 py-0.5 text-[10px]' : 'px-4 py-1 text-xs'
+                  }`}
+                >
+                  <span>PASS</span>
+                  {!compact && (
+                    <span className="font-semibold text-[10px] text-white/90 tracking-normal">
+                      • {lang === 'id' ? 'Menunggu meja kosong' : 'Waiting for clear table'}
+                    </span>
+                  )}
+                </span>
+              </div>
+            )}
           </div>
 
           {/* Flying Winner Chips & Floating Settlement Overlay */}
@@ -1038,6 +1066,7 @@ export function CapsaTable() {
                 compact={compact}
                 position="top"
                 isActive={state.phase === 'PLAYING' && state.currentTurnSeat === seatTop.seatIndex}
+                isPassed={state.phase === 'PLAYING' && state.tablePlay !== null && seatTop.hasPassed}
                 turnDeadline={
                   state.phase === 'PLAYING' && state.currentTurnSeat === seatTop.seatIndex
                     ? state.turnDeadline
@@ -1052,20 +1081,7 @@ export function CapsaTable() {
                 cardStyle={cardStyle}
                 fourColor={fourColorDeck}
                 isBlocked={blockedSet.has(seatTop.playerId)}
-                menuOpen={playerMenuSeatIdx === seatTop.seatIndex}
-                onToggleMenu={
-                  !seatTop.isBot
-                    ? () =>
-                        setPlayerMenuSeatIdx((curr) =>
-                          curr === seatTop.seatIndex ? null : seatTop.seatIndex,
-                        )
-                    : undefined
-                }
-                onBlock={() => void handleToggleBlockPlayer(seatTop.playerId, seatTop.displayName)}
-                onReport={() => {
-                  setPlayerMenuSeatIdx(null);
-                  setReportTarget({ playerId: seatTop.playerId, displayName: seatTop.displayName });
-                }}
+                onOpenProfile={() => openSeatProfile(seatTop)}
                 onToggleShowOff={() => toggleSeatShowOff(seatTop.seatIndex)}
               />
             ) : (
@@ -1085,6 +1101,7 @@ export function CapsaTable() {
                 compact={compact}
                 position="left"
                 isActive={state.phase === 'PLAYING' && state.currentTurnSeat === seatLeft.seatIndex}
+                isPassed={state.phase === 'PLAYING' && state.tablePlay !== null && seatLeft.hasPassed}
                 turnDeadline={
                   state.phase === 'PLAYING' && state.currentTurnSeat === seatLeft.seatIndex
                     ? state.turnDeadline
@@ -1099,25 +1116,7 @@ export function CapsaTable() {
                 cardStyle={cardStyle}
                 fourColor={fourColorDeck}
                 isBlocked={blockedSet.has(seatLeft.playerId)}
-                menuOpen={playerMenuSeatIdx === seatLeft.seatIndex}
-                onToggleMenu={
-                  !seatLeft.isBot
-                    ? () =>
-                        setPlayerMenuSeatIdx((curr) =>
-                          curr === seatLeft.seatIndex ? null : seatLeft.seatIndex,
-                        )
-                    : undefined
-                }
-                onBlock={() =>
-                  void handleToggleBlockPlayer(seatLeft.playerId, seatLeft.displayName)
-                }
-                onReport={() => {
-                  setPlayerMenuSeatIdx(null);
-                  setReportTarget({
-                    playerId: seatLeft.playerId,
-                    displayName: seatLeft.displayName,
-                  });
-                }}
+                onOpenProfile={() => openSeatProfile(seatLeft)}
                 onToggleShowOff={() => toggleSeatShowOff(seatLeft.seatIndex)}
               />
             ) : (
@@ -1137,6 +1136,7 @@ export function CapsaTable() {
                 compact={compact}
                 position="right"
                 isActive={state.phase === 'PLAYING' && state.currentTurnSeat === seatRight.seatIndex}
+                isPassed={state.phase === 'PLAYING' && state.tablePlay !== null && seatRight.hasPassed}
                 turnDeadline={
                   state.phase === 'PLAYING' && state.currentTurnSeat === seatRight.seatIndex
                     ? state.turnDeadline
@@ -1151,25 +1151,7 @@ export function CapsaTable() {
                 cardStyle={cardStyle}
                 fourColor={fourColorDeck}
                 isBlocked={blockedSet.has(seatRight.playerId)}
-                menuOpen={playerMenuSeatIdx === seatRight.seatIndex}
-                onToggleMenu={
-                  !seatRight.isBot
-                    ? () =>
-                        setPlayerMenuSeatIdx((curr) =>
-                          curr === seatRight.seatIndex ? null : seatRight.seatIndex,
-                        )
-                    : undefined
-                }
-                onBlock={() =>
-                  void handleToggleBlockPlayer(seatRight.playerId, seatRight.displayName)
-                }
-                onReport={() => {
-                  setPlayerMenuSeatIdx(null);
-                  setReportTarget({
-                    playerId: seatRight.playerId,
-                    displayName: seatRight.displayName,
-                  });
-                }}
+                onOpenProfile={() => openSeatProfile(seatRight)}
                 onToggleShowOff={() => toggleSeatShowOff(seatRight.seatIndex)}
               />
             ) : (
@@ -1215,24 +1197,36 @@ export function CapsaTable() {
             )}
           </button>
 
-          {/* My Profile + Gradient Timer Orb (like the "12" orb in ref) */}
+          {/* My Profile + Gradient Timer Orb (clickable to view own profile; shows persistent PASS pill) */}
           <div className="flex items-center gap-1.5">
-            {isMyTurn && state.turnDeadline ? (
-              <TurnGauge
-                deadline={state.turnDeadline}
-                totalMs={state.config.turnTimeoutMs}
-                variant="ring"
-                size={compact ? 38 : 48}
-              />
-            ) : (
-              <div
-                className={`rounded-full bg-[#2a354b] border-2 border-white/25 flex items-center justify-center font-extrabold text-[#dbe6ff] shadow-md ${
-                  compact ? 'w-9 h-9 text-[11px]' : 'w-11 h-11 text-xs'
-                }`}
-              >
-                {mySeat?.avatar ?? user.avatar}
-              </div>
-            )}
+            <button
+              type="button"
+              onClick={() => setShowMyProfile(true)}
+              title={lang === 'id' ? 'Lihat Profil Saya' : 'View My Profile'}
+              className="relative shrink-0 rounded-full hover:ring-2 hover:ring-[#74c0fc]/75 transition-all"
+            >
+              {isMyTurn && state.turnDeadline ? (
+                <TurnGauge
+                  deadline={state.turnDeadline}
+                  totalMs={state.config.turnTimeoutMs}
+                  variant="ring"
+                  size={compact ? 38 : 48}
+                />
+              ) : (
+                <div
+                  className={`rounded-full bg-[#2a354b] border-2 flex items-center justify-center font-extrabold text-[#dbe6ff] shadow-md ${
+                    compact ? 'w-9 h-9 text-[11px]' : 'w-11 h-11 text-xs'
+                  } ${isMyPassed ? 'border-[#ff87a6]/80 opacity-85' : 'border-white/25'}`}
+                >
+                  {mySeat?.avatar ?? user.avatar}
+                </div>
+              )}
+              {isMyPassed && (
+                <span className="absolute -bottom-1.5 left-1/2 -translate-x-1/2 px-2 py-0.5 rounded-full bg-gradient-to-r from-[#f3709c] to-[#d4447c] border border-[#ffd2df]/70 text-white text-[8px] font-black tracking-wider shadow whitespace-nowrap">
+                  PASS
+                </span>
+              )}
+            </button>
 
             <div className={`leading-tight ${compact ? 'text-[10px]' : 'text-xs'}`}>
               <p className="font-extrabold text-[#f1f5ff] flex items-center gap-1">
@@ -1583,6 +1577,20 @@ export function CapsaTable() {
         </div>
       )}
 
+      {/* IN-TABLE PLAYER PROFILE MODAL (View Profile, Stats, Add Friend, Block, Report) */}
+      {profileTarget && (
+        <PlayerProfileModal
+          target={profileTarget}
+          compact={compact}
+          onClose={() => setProfileTarget(null)}
+          onReport={(tTarget) => setReportTarget(tTarget)}
+        />
+      )}
+
+      {showMyProfile && (
+        <ProfileModal compact={compact} onClose={() => setShowMyProfile(false)} />
+      )}
+
       {/* ROUND RESULT MODAL (opens after flying chips animation finishes) */}
       {state.phase === 'ROUND_END' && state.lastResult && showRoundModal && !isCountingDown && (
         <div
@@ -1692,13 +1700,14 @@ export function CapsaTable() {
 }
 
 /**
- * Rim-perched circular opponent orb (styled directly after the sculpted reference table).
+ * Rim-perched circular opponent orb (clickable to inspect player profile & add friend).
  */
 function SeatOrb({
   seat,
   compact,
   position,
   isActive,
+  isPassed,
   turnDeadline,
   turnTimeoutMs,
   showOff,
@@ -1706,17 +1715,16 @@ function SeatOrb({
   cardStyle,
   fourColor,
   isBlocked,
-  menuOpen,
-  onToggleMenu,
-  onBlock,
-  onReport,
+  onOpenProfile,
   onToggleShowOff,
 }: {
   seat: {
     playerId: string;
+    username?: string;
     displayName: string;
     avatar: string;
     isBot: boolean;
+    botDifficulty?: 'easy' | 'medium' | 'hard';
     isConnected: boolean;
     chips: number;
     cardCount: number;
@@ -1725,6 +1733,7 @@ function SeatOrb({
   compact: boolean;
   position: 'top' | 'left' | 'right';
   isActive: boolean;
+  isPassed: boolean;
   turnDeadline: number | null;
   turnTimeoutMs: number;
   showOff: ShowOffRecord | null;
@@ -1732,15 +1741,13 @@ function SeatOrb({
   cardStyle: 'modern' | 'classic';
   fourColor: boolean;
   isBlocked: boolean;
-  menuOpen: boolean;
-  onToggleMenu?: () => void;
-  onBlock: () => void;
-  onReport: () => void;
+  onOpenProfile: () => void;
   onToggleShowOff: () => void;
 }) {
-  const menuPositionClass =
+  // Position the persistent PASS callout tag cleanly facing inward toward the felt
+  const passTagPositionClass =
     position === 'top'
-      ? 'top-full left-1/2 -translate-x-1/2 mt-1.5'
+      ? 'top-full left-1/2 -translate-x-1/2 mt-1'
       : position === 'left'
         ? 'left-full top-1/2 -translate-y-1/2 ml-2'
         : 'right-full top-1/2 -translate-y-1/2 mr-2';
@@ -1752,21 +1759,20 @@ function SeatOrb({
       }`}
     >
       <div className="relative flex flex-col items-center">
-        {/* Circular Avatar Orb with Active Turn Ring (clickable for human opponents: Report / Block) */}
+        {/* Circular Avatar Orb with Active Turn Ring (clickable to view player profile & add friend) */}
         <button
           type="button"
-          disabled={!onToggleMenu}
-          onClick={onToggleMenu}
-          title={
-            onToggleMenu ? `Opsi pemain: Lapor / Blokir ${seat.displayName}` : seat.displayName
-          }
-          className={`relative rounded-full flex items-center justify-center font-black shadow-lg transition-transform disabled:cursor-default ${
+          onClick={onOpenProfile}
+          title={`Lihat profil ${seat.displayName}${seat.username ? ` (@${seat.username})` : ''}`}
+          className={`relative rounded-full flex items-center justify-center font-black shadow-lg transition-transform hover:ring-2 hover:ring-[#74c0fc]/85 ${
             compact ? 'w-10 h-10 text-xs' : 'w-14 h-14 text-sm'
           } ${
             isActive
               ? 'bg-[#2a3954] ring-2 ring-[#63e6be] scale-105'
-              : 'bg-[#2b354a] border-2 border-white/25'
-          } ${onToggleMenu ? 'hover:ring-2 hover:ring-[#74c0fc]/80' : ''}`}
+              : isPassed
+                ? 'bg-[#2b354a]/90 border-2 border-[#ff87a6]/75 opacity-85'
+                : 'bg-[#2b354a] border-2 border-white/25'
+          }`}
         >
           {isActive && turnDeadline ? (
             <TurnGauge
@@ -1789,19 +1795,21 @@ function SeatOrb({
             {seat.cardCount}
           </span>
 
-          {/* PASS pill tucked neatly across bottom edge of orb (just like "FOLD" in reference!) */}
-          {seat.hasPassed && (
-            <span className="absolute -bottom-1.5 px-2 py-0.5 rounded-full bg-gradient-to-r from-[#f3709c] to-[#d4447c] text-white text-[8px] font-black tracking-wider shadow">
+          {/* Persistent PASS pill tucked across bottom edge of orb */}
+          {isPassed && (
+            <span className="absolute -bottom-1.5 px-2 py-0.5 rounded-full bg-gradient-to-r from-[#f3709c] to-[#d4447c] border border-[#ffd2df]/70 text-white text-[8px] font-black tracking-wider shadow whitespace-nowrap">
               PASS
             </span>
           )}
         </button>
 
-        {/* Name & Chips Capsule beneath orb */}
-        <div
-          className={`mt-1.5 rounded-full bg-[#242e42]/85 border border-white/12 text-center leading-tight shadow ${
-            compact ? 'px-2 py-0.5 max-w-[92px]' : 'px-2.5 py-1 max-w-[130px]'
-          }`}
+        {/* Name & Chips Capsule beneath orb (also opens player profile) */}
+        <button
+          type="button"
+          onClick={onOpenProfile}
+          className={`mt-1.5 rounded-full bg-[#242e42]/85 hover:bg-[#2f3c56] border text-center leading-tight shadow transition-colors ${
+            isPassed ? 'border-[#ff87a6]/55' : 'border-white/12'
+          } ${compact ? 'px-2 py-0.5 max-w-[92px]' : 'px-2.5 py-1 max-w-[130px]'}`}
         >
           <p className={`font-bold text-[#f1f5ff] truncate ${compact ? 'text-[9px]' : 'text-[11px]'}`}>
             {seat.displayName}
@@ -1810,7 +1818,7 @@ function SeatOrb({
             {formatShortChips(seat.chips)}
             {isBlocked ? ' • Blk' : ''}
           </p>
-        </div>
+        </button>
 
         {showOff && (
           <button
@@ -1822,29 +1830,18 @@ function SeatOrb({
           </button>
         )}
 
-        {/* Multiplayer Safety Popover: Block / Report human opponent */}
-        {menuOpen && onToggleMenu && (
+        {/* Prominent Persistent PASS Callout facing inward toward the table until table resets */}
+        {isPassed && (
           <div
-            role="menu"
-            className={`absolute z-40 glass-panel rounded-2xl p-2 w-36 space-y-1.5 animate-show-reveal ${menuPositionClass}`}
+            className={`pointer-events-none absolute z-30 animate-show-reveal ${passTagPositionClass}`}
           >
-            <p className="text-[10px] font-extrabold text-[#a5d8ff] truncate px-1">
-              {seat.displayName}
-            </p>
-            <button
-              type="button"
-              onClick={onBlock}
-              className="w-full min-h-[28px] px-2 rounded-xl bg-white/10 hover:bg-white/18 text-[11px] font-bold text-[#eef3ff] text-left"
+            <span
+              className={`inline-block rounded-full bg-gradient-to-r from-[#f3709c] to-[#d4447c] border border-[#ffd2df]/80 text-white font-black tracking-wider shadow-[0_4px_12px_rgba(212,68,124,0.55)] whitespace-nowrap ${
+                compact ? 'px-2.5 py-0.5 text-[9px]' : 'px-3 py-1 text-[11px]'
+              }`}
             >
-              {isBlocked ? 'Buka Blokir' : 'Blokir Pemain'}
-            </button>
-            <button
-              type="button"
-              onClick={onReport}
-              className="w-full min-h-[28px] px-2 rounded-xl bg-[#d4447c]/30 hover:bg-[#d4447c]/45 border border-[#ff87a6]/40 text-[11px] font-bold text-[#ffd2df] text-left"
-            >
-              Lapor Pemain
-            </button>
+              PASS
+            </span>
           </div>
         )}
       </div>

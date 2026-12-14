@@ -66,9 +66,10 @@ app.post('/api/auth/guest', async (req, res) => {
 
 app.post('/api/auth/register', async (req, res) => {
   try {
-    const { displayName, email, password, isAdultConfirmed } = req.body ?? {};
+    const { displayName, username, email, password, isAdultConfirmed } = req.body ?? {};
     const result = await authService.registerWithEmail({
-      displayName: String(displayName ?? ''),
+      displayName: typeof displayName === 'string' ? displayName : '',
+      username: String(username ?? ''),
       email: String(email ?? ''),
       password: String(password ?? ''),
       isAdultConfirmed: Boolean(isAdultConfirmed),
@@ -86,9 +87,10 @@ app.post('/api/auth/register', async (req, res) => {
 
 app.post('/api/auth/login', async (req, res) => {
   try {
-    const { email, password } = req.body ?? {};
+    const { identifier, email, username, password } = req.body ?? {};
+    const loginId = String(identifier ?? username ?? email ?? '');
     const result = await authService.loginWithEmail({
-      email: String(email ?? ''),
+      identifier: loginId,
       password: String(password ?? ''),
     });
     if (!result.ok) {
@@ -147,16 +149,22 @@ app.patch('/api/me/profile', async (req, res) => {
   try {
     const user = await requireUser(req, res);
     if (!user) return;
-    const { displayName, avatar } = req.body ?? {};
+    const { displayName, username, avatar } = req.body ?? {};
     const result = await db.updateProfile(user.id, {
       displayName: typeof displayName === 'string' ? displayName : undefined,
+      username: typeof username === 'string' ? username : undefined,
       avatar: typeof avatar === 'string' ? avatar : undefined,
     });
     if (!result.ok) {
       res.status(400).json({ error: result.error });
       return;
     }
-    roomManager.notifyProfileUpdated(result.user.id, result.user.displayName, result.user.avatar);
+    roomManager.notifyProfileUpdated(
+      result.user.id,
+      result.user.displayName,
+      result.user.avatar,
+      result.user.username,
+    );
     res.json({ user: db.toPublicProfile(result.user) });
   } catch (err) {
     console.error('[API] PATCH /api/me/profile error:', err);
@@ -207,6 +215,138 @@ app.post('/api/wallet/refill', async (req, res) => {
   } catch (err) {
     console.error('[API] refill error:', err);
     res.status(500).json({ error: 'Gagal mengisi ulang chip.' });
+  }
+});
+
+// Social: Player Search, Public Profile & Friends
+app.get('/api/players/search', async (req, res) => {
+  try {
+    const user = await requireUser(req, res);
+    if (!user) return;
+    const q = typeof req.query.q === 'string' ? req.query.q : '';
+    const players = await db.searchPlayersByUsername(q, user.id, roomManager.getOnlineUserIds(), 24);
+    res.json({ players });
+  } catch (err) {
+    console.error('[API] GET /api/players/search error:', err);
+    res.status(500).json({ error: 'Gagal mencari pemain.' });
+  }
+});
+
+app.get('/api/players/:userId', async (req, res) => {
+  try {
+    const user = await requireUser(req, res);
+    if (!user) return;
+    const targetId = String(req.params.userId || '').trim();
+    if (!targetId) {
+      res.status(400).json({ error: 'ID pemain tidak valid.' });
+      return;
+    }
+    const player = await db.getPublicPlayerProfile(targetId, user.id, roomManager.getOnlineUserIds());
+    if (!player) {
+      res.status(404).json({ error: 'Profil pemain tidak ditemukan.' });
+      return;
+    }
+    res.json({ player });
+  } catch (err) {
+    console.error('[API] GET /api/players/:userId error:', err);
+    res.status(500).json({ error: 'Gagal memuat profil pemain.' });
+  }
+});
+
+app.get('/api/friends', async (req, res) => {
+  try {
+    const user = await requireUser(req, res);
+    if (!user) return;
+    const friends = await db.listFriends(user.id, roomManager.getOnlineUserIds());
+    res.json({ friends });
+  } catch (err) {
+    console.error('[API] GET /api/friends error:', err);
+    res.status(500).json({ error: 'Gagal memuat daftar teman.' });
+  }
+});
+
+app.post('/api/friends/request', async (req, res) => {
+  try {
+    const user = await requireUser(req, res);
+    if (!user) return;
+    const { targetUserId, username } = req.body ?? {};
+    let resolvedTargetId = typeof targetUserId === 'string' ? targetUserId.trim() : '';
+    if (!resolvedTargetId && typeof username === 'string' && username.trim()) {
+      const target = await db.getUserByUsername(username);
+      if (!target) {
+        res.status(404).json({ error: `Username @${username.trim().replace(/^@+/, '')} tidak ditemukan.` });
+        return;
+      }
+      resolvedTargetId = target.id;
+    }
+    if (!resolvedTargetId) {
+      res.status(400).json({ error: 'Target pemain tidak valid.' });
+      return;
+    }
+
+    const result = await db.sendFriendRequest(user.id, resolvedTargetId);
+    if (!result.ok) {
+      res.status(400).json({ error: result.error });
+      return;
+    }
+
+    roomManager.notifySocialEvent(result.target.id, {
+      type: result.autoAccepted ? 'friend_accepted' : 'friend_request',
+      fromUserId: user.id,
+      fromDisplayName: user.displayName,
+      fromUsername: user.username,
+    });
+
+    res.json({ status: result.status, autoAccepted: result.autoAccepted });
+  } catch (err) {
+    console.error('[API] POST /api/friends/request error:', err);
+    res.status(500).json({ error: 'Gagal mengirim permintaan pertemanan.' });
+  }
+});
+
+app.post('/api/friends/respond', async (req, res) => {
+  try {
+    const user = await requireUser(req, res);
+    if (!user) return;
+    const { requesterId, accept } = req.body ?? {};
+    if (typeof requesterId !== 'string' || !requesterId.trim()) {
+      res.status(400).json({ error: 'Permintaan tidak valid.' });
+      return;
+    }
+    const result = await db.respondFriendRequest(user.id, requesterId.trim(), Boolean(accept));
+    if (!result.ok) {
+      res.status(400).json({ error: result.error });
+      return;
+    }
+    if (accept) {
+      roomManager.notifySocialEvent(result.requester.id, {
+        type: 'friend_accepted',
+        fromUserId: user.id,
+        fromDisplayName: user.displayName,
+        fromUsername: user.username,
+      });
+    }
+    res.json({ status: result.status });
+  } catch (err) {
+    console.error('[API] POST /api/friends/respond error:', err);
+    res.status(500).json({ error: 'Gagal memproses permintaan pertemanan.' });
+  }
+});
+
+app.delete('/api/friends/:targetUserId', async (req, res) => {
+  try {
+    const user = await requireUser(req, res);
+    if (!user) return;
+    const targetId = String(req.params.targetUserId || '').trim();
+    if (!targetId) {
+      res.status(400).json({ error: 'Target pemain tidak valid.' });
+      return;
+    }
+    await db.removeFriend(user.id, targetId);
+    res.json({ status: 'none' });
+  } catch (err) {
+    console.error('[API] DELETE /api/friends/:targetUserId error:', err);
+    res.status(500).json({ error: 'Gagal menghapus teman.' });
   }
 });
 

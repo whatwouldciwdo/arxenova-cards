@@ -1,11 +1,19 @@
 import { useCallback, useEffect, useState } from 'react';
-import type { BotDifficulty, LeaderboardEntry, RoomSummary } from '@arxenova/engine';
+import type {
+  BotDifficulty,
+  FriendshipStatus,
+  LeaderboardEntry,
+  PublicPlayerProfile,
+  RoomSummary,
+} from '@arxenova/engine';
 import { api } from '../lib/api';
 import { copy } from '../lib/i18n';
 import { useViewportMode } from '../lib/useViewportMode';
 import { useAppStore } from '../store/useAppStore';
 import { AdminModal } from './AdminModal';
+import { FriendsModal } from './FriendsModal';
 import { InstallPwaButton } from './InstallPwaButton';
+import { PlayerProfileModal, PlayerProfileTarget } from './PlayerProfileModal';
 import { ProfileModal } from './ProfileModal';
 
 type LobbyView = 'hub' | 'rooms' | 'bot' | 'private' | 'public' | 'leaderboard';
@@ -38,6 +46,7 @@ export function LobbyScreen() {
     tableTheme,
     toggleTableTheme,
     socketConnected,
+    friends,
     createRoom,
     joinRoom,
     quickMatch,
@@ -71,6 +80,17 @@ export function LobbyScreen() {
   const [showRulesModal, setShowRulesModal] = useState(false);
   const [showProfileModal, setShowProfileModal] = useState(false);
   const [showAdminModal, setShowAdminModal] = useState(false);
+  const [friendsModalTab, setFriendsModalTab] = useState<'search' | 'friends' | null>(null);
+  const [viewedPlayer, setViewedPlayer] = useState<PlayerProfileTarget | null>(null);
+
+  // Room List right-sidebar state (matches reference split-panel room list)
+  const [sidebarTab, setSidebarTab] = useState<'players' | 'tables'>('players');
+  const [sidebarQuery, setSidebarQuery] = useState('');
+  const [sidebarPlayers, setSidebarPlayers] = useState<PublicPlayerProfile[]>([]);
+  const [loadingSidebarPlayers, setLoadingSidebarPlayers] = useState(false);
+  const [addingFriendId, setAddingFriendId] = useState<string | null>(null);
+
+  const incomingFriendCount = friends.filter((f) => f.status === 'incoming').length;
 
   const fetchPublicRooms = useCallback(async () => {
     setLoadingList(true);
@@ -96,15 +116,41 @@ export function LobbyScreen() {
     }
   }, []);
 
+  const fetchSidebarPlayers = useCallback(
+    async (q: string) => {
+      if (!token) return;
+      setLoadingSidebarPlayers(true);
+      try {
+        const res = await api.searchPlayers(token, q);
+        setSidebarPlayers(res.players);
+      } catch {
+        // handled silently
+      } finally {
+        setLoadingSidebarPlayers(false);
+      }
+    },
+    [token],
+  );
+
   useEffect(() => {
     if (view === 'public' || view === 'rooms') void fetchPublicRooms();
     if (view === 'leaderboard') void fetchLeaderboard();
   }, [view, fetchPublicRooms, fetchLeaderboard]);
 
   useEffect(() => {
+    if (view !== 'rooms' || sidebarTab !== 'players') return;
+    const timer = setTimeout(() => {
+      void fetchSidebarPlayers(sidebarQuery);
+    }, 220);
+    return () => clearTimeout(timer);
+  }, [view, sidebarTab, sidebarQuery, fetchSidebarPlayers]);
+
+  useEffect(() => {
     function onKeyDown(e: KeyboardEvent) {
       if (e.key === 'Escape') {
-        if (showAdminModal) setShowAdminModal(false);
+        if (viewedPlayer) setViewedPlayer(null);
+        else if (friendsModalTab) setFriendsModalTab(null);
+        else if (showAdminModal) setShowAdminModal(false);
         else if (showProfileModal) setShowProfileModal(false);
         else if (showRulesModal) setShowRulesModal(false);
         else if (view !== 'hub') setView('hub');
@@ -112,7 +158,7 @@ export function LobbyScreen() {
     }
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [showAdminModal, showProfileModal, showRulesModal, view]);
+  }, [viewedPlayer, friendsModalTab, showAdminModal, showProfileModal, showRulesModal, view]);
 
   if (!user) return null;
 
@@ -188,6 +234,36 @@ export function LobbyScreen() {
     }
   }
 
+  async function handleQuickAddPlayer(player: PublicPlayerProfile) {
+    if (!token || addingFriendId) return;
+    setAddingFriendId(player.id);
+    try {
+      const res = await api.sendFriendRequest(token, { targetUserId: player.id });
+      setSidebarPlayers((prev) =>
+        prev.map((p) => (p.id === player.id ? { ...p, friendshipStatus: res.status } : p)),
+      );
+      showToast(
+        res.autoAccepted || res.status === 'friends'
+          ? lang === 'id'
+            ? `Sekarang berteman dengan ${player.displayName}!`
+            : `Now friends with ${player.displayName}!`
+          : lang === 'id'
+            ? `Permintaan dikirim ke @${player.username}!`
+            : `Request sent to @${player.username}!`,
+      );
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Gagal menambahkan teman.');
+    } finally {
+      setAddingFriendId(null);
+    }
+  }
+
+  function syncSidebarFriendship(userId: string, status: FriendshipStatus) {
+    setSidebarPlayers((prev) =>
+      prev.map((p) => (p.id === userId ? { ...p, friendshipStatus: status } : p)),
+    );
+  }
+
   async function handleRefill() {
     if (!token) return;
     try {
@@ -246,11 +322,9 @@ export function LobbyScreen() {
                     : 'bg-[#ffe399]'
                 }`}
               />
-              <span>
+              <span className="truncate">
                 {socketConnected
-                  ? lang === 'id'
-                    ? 'Profil & Statistik'
-                    : 'Profile & Stats'
+                  ? `@${user.username}`
                   : lang === 'id'
                     ? 'Menghubungkan...'
                     : 'Connecting...'}
@@ -310,6 +384,37 @@ export function LobbyScreen() {
 
         {/* Right: Sculpted Utility Pills */}
         <div className="flex items-center gap-1.5 shrink-0">
+          <button
+            type="button"
+            onClick={() => setFriendsModalTab(incomingFriendCount > 0 ? 'friends' : 'search')}
+            title={lang === 'id' ? 'Cari Pemain & Daftar Teman' : 'Find Players & Friends'}
+            className={`sculpt-btn relative rounded-full font-extrabold text-[#63e6be] flex items-center gap-1 ${
+              compact ? 'min-h-[28px] px-2.5 text-[10px]' : 'min-h-[36px] px-3.5 text-xs'
+            }`}
+          >
+            <svg
+              width={compact ? 12 : 14}
+              height={compact ? 12 : 14}
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              strokeWidth="2.3"
+              strokeLinecap="round"
+              strokeLinejoin="round"
+              aria-hidden="true"
+            >
+              <circle cx="10" cy="8" r="4" />
+              <path d="M2 20c0-3.5 3.6-6 8-6s8 2.5 8 6" />
+              <path d="M19 8v6" />
+              <path d="M16 11h6" />
+            </svg>
+            <span>{compact ? 'Teman' : lang === 'id' ? 'Cari / Teman' : 'Players'}</span>
+            {incomingFriendCount > 0 && (
+              <span className="absolute -top-1 -right-1 min-w-[16px] h-4 px-1 rounded-full bg-[#f06595] text-white text-[9px] font-black flex items-center justify-center shadow">
+                {incomingFriendCount}
+              </span>
+            )}
+          </button>
           <InstallPwaButton compact={compact} />
           {user.role === 'admin' && (
             <button
@@ -378,8 +483,8 @@ export function LobbyScreen() {
 
       {/* Main Zero-Scroll Sculpted Canvas */}
       <main className="flex-1 min-h-0 relative safe-area-x flex flex-col justify-center items-center overflow-hidden">
-        {/* Back Circular Sculpted Button inside sub-views */}
-        {view !== 'hub' && (
+        {/* Back Circular Sculpted Button inside sub-views (except split-panel Rooms which has its own header Back) */}
+        {view !== 'hub' && view !== 'rooms' && (
           <button
             type="button"
             onClick={() => setView('hub')}
@@ -483,7 +588,35 @@ export function LobbyScreen() {
             </div>
 
             {/* Bottom Quick Action Sculpted Pills */}
-            <div className="flex items-center justify-center gap-2 sm:gap-3">
+            <div className="flex items-center justify-center flex-wrap gap-2 sm:gap-3">
+              <button
+                type="button"
+                onClick={() => setFriendsModalTab('search')}
+                className={`sculpt-btn rounded-full font-bold text-[#63e6be] flex items-center gap-1.5 relative ${
+                  compact ? 'min-h-[32px] px-3 text-[11px]' : 'min-h-[42px] px-4 text-xs'
+                }`}
+              >
+                <svg
+                  width={compact ? 14 : 18}
+                  height={compact ? 14 : 18}
+                  viewBox="0 0 24 24"
+                  fill="none"
+                  stroke="currentColor"
+                  strokeWidth="2.3"
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                  aria-hidden="true"
+                >
+                  <circle cx="11" cy="11" r="7" />
+                  <path d="m20 20-3.5-3.5" />
+                </svg>
+                <span>{lang === 'id' ? 'Cari Pemain' : 'Find Player'}</span>
+                {incomingFriendCount > 0 && (
+                  <span className="min-w-[16px] h-4 px-1 rounded-full bg-[#f06595] text-white text-[9px] font-black flex items-center justify-center">
+                    {incomingFriendCount}
+                  </span>
+                )}
+              </button>
               <button
                 type="button"
                 onClick={handleDailyBonus}
@@ -502,7 +635,10 @@ export function LobbyScreen() {
               </button>
               <button
                 type="button"
-                onClick={() => setView('public')}
+                onClick={() => {
+                  setSidebarTab('tables');
+                  setView('rooms');
+                }}
                 className={`sculpt-btn rounded-full font-bold text-[#eef3ff] flex items-center gap-1.5 ${
                   compact ? 'min-h-[32px] px-3 text-[11px]' : 'min-h-[42px] px-4 text-xs'
                 }`}
@@ -539,100 +675,523 @@ export function LobbyScreen() {
           </div>
         )}
 
-        {/* VIEW 2: FIND ROOM / 3x3 POKER-CHIP STAKE GRID (1K..5M — Zero Scroll!) */}
+        {/* VIEW 2: REFERENCE SPLIT-PANEL ROOM LIST (Left: Capsa Rooms Table | Right: Players Search & Live Tables) */}
         {view === 'rooms' && (
           <div
-            className={`w-full max-w-4xl flex flex-col items-center justify-center ${
-              compact ? 'gap-2 py-1' : 'gap-5 py-3'
+            className={`ref-glass-card w-full max-w-5xl rounded-3xl flex overflow-hidden ${
+              compact ? 'h-[92%]' : 'h-[86%] max-h-[580px]'
             }`}
           >
-            {/* Sculpted Mode Switch Pill */}
-            <div className="inline-flex items-center rounded-full bg-[#242e42]/80 border border-white/15 p-0.5 shadow-inner">
-              <button
-                type="button"
-                onClick={() => setChipPlayTarget('online')}
-                className={`rounded-full font-black transition-all ${
-                  compact ? 'min-h-[28px] px-3.5 text-[11px]' : 'min-h-[36px] px-5 text-xs'
-                } ${
-                  chipPlayTarget === 'online'
-                    ? 'bg-gradient-to-r from-[#63e6be] to-[#50b8f7] text-[#0f2033] shadow'
-                    : 'text-white/75 hover:text-white'
-                }`}
-              >
-                Online Quick Match
-              </button>
-              <button
-                type="button"
-                onClick={() => setChipPlayTarget('bot')}
-                className={`rounded-full font-black transition-all ${
-                  compact ? 'min-h-[28px] px-3.5 text-[11px]' : 'min-h-[36px] px-5 text-xs'
-                } ${
-                  chipPlayTarget === 'bot'
-                    ? 'bg-gradient-to-r from-[#63e6be] to-[#50b8f7] text-[#0f2033] shadow'
-                    : 'text-white/75 hover:text-white'
-                }`}
-              >
-                {lang === 'id' ? 'Main vs Bot' : 'Play vs Bot'}
-              </button>
-            </div>
-
-            {/* 3x3 Glossy Poker-Chip Grid + Right Side Sculpted Medallions */}
-            <div className="flex items-center justify-center gap-4 sm:gap-8">
+            {/* LEFT PANEL: Capsa Rooms Table */}
+            <div className="flex-1 min-w-0 flex flex-col">
+              {/* Left Header */}
               <div
-                className={`grid grid-cols-3 ${
-                  compact ? 'gap-x-3.5 gap-y-2' : 'gap-x-7 gap-y-4'
+                className={`flex items-center justify-between gap-2 border-b border-white/10 shrink-0 ${
+                  compact ? 'px-3 py-2' : 'px-5 py-3.5'
                 }`}
               >
-                {STAKE_CHIPS.map((chip) => (
-                  <StakeChipButton
-                    key={chip.stake}
-                    chip={chip}
-                    compact={compact}
-                    disabled={actionBusy || !socketConnected}
-                    onClick={() => void handleChipSelect(chip.stake)}
-                  />
-                ))}
+                <div className="flex items-center gap-2.5 min-w-0">
+                  <div
+                    className={`relative flex items-center justify-center shrink-0 ${
+                      compact ? 'w-8 h-8' : 'w-11 h-11'
+                    }`}
+                  >
+                    <svg
+                      viewBox="0 0 80 80"
+                      className="absolute inset-0 w-full h-full text-white/70"
+                      fill="none"
+                      aria-hidden="true"
+                    >
+                      <circle
+                        cx="40"
+                        cy="40"
+                        r="34"
+                        stroke="currentColor"
+                        strokeWidth="2.4"
+                        strokeDasharray="48 12 28 14 42 12"
+                        strokeLinecap="round"
+                      />
+                    </svg>
+                    <img
+                      src="/icons/find-room.png"
+                      alt=""
+                      width={512}
+                      height={512}
+                      className={`object-contain drop-shadow ${compact ? 'w-5 h-5' : 'w-7 h-7'}`}
+                    />
+                  </div>
+                  <h2
+                    className={`font-light tracking-wide text-white/95 truncate ${
+                      compact ? 'text-sm' : 'text-xl'
+                    }`}
+                  >
+                    {lang === 'id' ? 'Capsa Rooms' : 'Capsa Rooms'}
+                  </h2>
+                </div>
+
+                {/* Right Controls inside Room Header (Mode Switch + Privat + Refresh + Back) */}
+                <div className="flex items-center gap-1.5 shrink-0">
+                  <div className="inline-flex items-center rounded-xl bg-[#27334a]/70 border border-white/12 p-0.5">
+                    <button
+                      type="button"
+                      onClick={() => setChipPlayTarget('online')}
+                      className={`rounded-lg font-bold transition-all ${
+                        compact ? 'px-2 py-1 text-[10px]' : 'px-3 py-1 text-xs'
+                      } ${
+                        chipPlayTarget === 'online'
+                          ? 'bg-white/18 text-white shadow-sm'
+                          : 'text-white/60 hover:text-white'
+                      }`}
+                    >
+                      Online
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setChipPlayTarget('bot')}
+                      className={`rounded-lg font-bold transition-all ${
+                        compact ? 'px-2 py-1 text-[10px]' : 'px-3 py-1 text-xs'
+                      } ${
+                        chipPlayTarget === 'bot'
+                          ? 'bg-white/18 text-white shadow-sm'
+                          : 'text-white/60 hover:text-white'
+                      }`}
+                    >
+                      vs Bot
+                    </button>
+                  </div>
+
+                  <button
+                    type="button"
+                    onClick={() => setView('private')}
+                    className={`rounded-xl bg-white/10 hover:bg-white/18 border border-white/12 font-bold text-[#dbe6ff] transition-colors ${
+                      compact ? 'px-2 py-1 text-[10px]' : 'px-3 py-1.5 text-xs'
+                    }`}
+                  >
+                    {lang === 'id' ? 'Privat' : 'Private'}
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => {
+                      void fetchPublicRooms();
+                      if (sidebarTab === 'players') void fetchSidebarPlayers(sidebarQuery);
+                    }}
+                    title="Muat ulang"
+                    className={`rounded-xl bg-white/10 hover:bg-white/18 border border-white/12 font-bold text-[#dbe6ff] ${
+                      compact ? 'px-2 py-1 text-[10px]' : 'px-2.5 py-1.5 text-xs'
+                    }`}
+                  >
+                    ↻
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => setView('hub')}
+                    className={`rounded-xl bg-white/10 hover:bg-white/18 border border-white/12 font-bold text-white ${
+                      compact ? 'px-2 py-1 text-[10px]' : 'px-3 py-1.5 text-xs'
+                    }`}
+                  >
+                    ↩ {lang === 'id' ? 'Hub' : 'Back'}
+                  </button>
+                </div>
               </div>
 
-              <div className={`flex flex-col ${compact ? 'gap-2' : 'gap-4'}`}>
-                <button
-                  type="button"
-                  onClick={() => setView('public')}
-                  className={`sculpt-orb rounded-full border-2 border-[#ffe399]/80 flex flex-col items-center justify-center hover:scale-105 transition-transform ${
-                    compact ? 'w-[74px] h-[74px]' : 'w-24 h-24'
-                  }`}
-                >
-                  <img
-                    src="/icons/public-tables.png"
-                    alt=""
-                    width={512}
-                    height={512}
-                    className={`object-contain drop-shadow ${compact ? 'w-9 h-9' : 'w-12 h-12'}`}
-                  />
-                  <span className={`font-black text-[#ffe6a3] leading-none ${compact ? 'text-[9px]' : 'text-[11px]'}`}>
-                    PUBLIK ({publicRooms.length})
-                  </span>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setView('private')}
-                  className={`sculpt-orb rounded-full border-2 border-[#74c0fc]/80 flex flex-col items-center justify-center hover:scale-105 transition-transform ${
-                    compact ? 'w-[74px] h-[74px]' : 'w-24 h-24'
-                  }`}
-                >
-                  <img
-                    src="/icons/private-room.png"
-                    alt=""
-                    width={512}
-                    height={512}
-                    className={`object-contain drop-shadow ${compact ? 'w-9 h-9' : 'w-12 h-12'}`}
-                  />
-                  <span className={`font-black text-[#a5d8ff] leading-none ${compact ? 'text-[9px]' : 'text-[11px]'}`}>
-                    PRIVAT
-                  </span>
-                </button>
+              {/* Table Column Headers */}
+              <div
+                className={`grid grid-cols-[1.1fr_0.95fr_0.85fr_0.75fr_0.75fr_auto] items-center gap-2 border-b border-white/10 uppercase tracking-wider text-white/50 font-semibold shrink-0 ${
+                  compact ? 'px-3 py-1.5 text-[9px]' : 'px-5 py-2.5 text-[10px]'
+                }`}
+              >
+                <span>{lang === 'id' ? 'Taruhan' : 'Stake'}</span>
+                <span>{lang === 'id' ? 'Kelas' : 'Tier'}</span>
+                <span>{lang === 'id' ? 'Tipe' : 'Type'}</span>
+                <span>{lang === 'id' ? 'Meja' : 'Tables'}</span>
+                <span>{lang === 'id' ? 'Pemain' : 'Players'}</span>
+                <span className="text-right pr-2">{lang === 'id' ? 'Aksi' : 'Action'}</span>
+              </div>
+
+              {/* Scrollable Room Rows */}
+              <div className="flex-1 min-h-0 overflow-y-auto no-scrollbar divide-y divide-white/8">
+                {STAKE_CHIPS.map((chip, idx) => {
+                  const matchingRooms = publicRooms.filter((r) => r.baseStake === chip.stake);
+                  const tablesCount = matchingRooms.length;
+                  const playersCount = matchingRooms.reduce((sum, r) => sum + r.playerCount, 0);
+                  const isPinkType = chipPlayTarget === 'online' && idx % 2 === 0;
+
+                  return (
+                    <div
+                      key={chip.stake}
+                      className={`grid grid-cols-[1.1fr_0.95fr_0.85fr_0.75fr_0.75fr_auto] items-center gap-2 hover:bg-white/[0.04] transition-colors ${
+                        compact ? 'px-3 py-2 text-xs' : 'px-5 py-3 text-sm'
+                      }`}
+                    >
+                      {/* Stake */}
+                      <div className="flex items-center gap-1.5 font-semibold text-white/95 tabular-nums min-w-0">
+                        <span
+                          className={`w-2 h-2 rounded-full shrink-0 ${
+                            chip.tier === 'emerald'
+                              ? 'bg-[#63e6be]'
+                              : chip.tier === 'sapphire'
+                                ? 'bg-[#5bb8f6]'
+                                : 'bg-[#f3709c]'
+                          }`}
+                        />
+                        <span className="truncate">{chip.label}</span>
+                      </div>
+
+                      {/* Tier / Buy-in label */}
+                      <span className="text-white/80 font-medium truncate">{chip.tag}</span>
+
+                      {/* Type (Pink vs Sky-Cyan alternating like 9-Max / 6-Max in ref) */}
+                      <span
+                        className={`font-semibold truncate ${
+                          chipPlayTarget === 'bot'
+                            ? 'text-[#74c0fc]'
+                            : isPinkType
+                              ? 'text-[#f38eb0]'
+                              : 'text-[#74c0fc]'
+                        }`}
+                      >
+                        {chipPlayTarget === 'bot' ? '3 Bots' : '4-Max'}
+                      </span>
+
+                      {/* Tables count with mini table icon */}
+                      <span className="inline-flex items-center gap-1.5 text-white/80 tabular-nums">
+                        <svg
+                          width={compact ? 12 : 14}
+                          height={compact ? 12 : 14}
+                          viewBox="0 0 24 24"
+                          fill="currentColor"
+                          className="text-white/65 shrink-0"
+                          aria-hidden="true"
+                        >
+                          <ellipse cx="12" cy="8" rx="9" ry="4" />
+                          <path d="M11 12h2v7h-2zM7 19h10v2H7z" />
+                        </svg>
+                        <span>{chipPlayTarget === 'bot' ? '∞' : tablesCount}</span>
+                      </span>
+
+                      {/* Players count with mini person icon */}
+                      <span className="inline-flex items-center gap-1.5 text-white/80 tabular-nums">
+                        <svg
+                          width={compact ? 12 : 14}
+                          height={compact ? 12 : 14}
+                          viewBox="0 0 24 24"
+                          fill="currentColor"
+                          className="text-white/65 shrink-0"
+                          aria-hidden="true"
+                        >
+                          <circle cx="12" cy="8" r="4" />
+                          <path d="M4 20c0-3.5 3.6-6 8-6s8 2.5 8 6" />
+                        </svg>
+                        <span>{chipPlayTarget === 'bot' ? 3 : playersCount}</span>
+                      </span>
+
+                      {/* Glowing JOIN button */}
+                      <button
+                        type="button"
+                        data-sfx="enter_game"
+                        disabled={actionBusy || !socketConnected}
+                        onClick={() => void handleChipSelect(chip.stake)}
+                        className={`ref-cta-btn rounded-lg font-extrabold uppercase tracking-wider text-white disabled:opacity-45 shrink-0 ${
+                          compact ? 'px-3 py-1 text-[10px]' : 'px-4 py-1.5 text-[11px]'
+                        }`}
+                      >
+                        JOIN
+                      </button>
+                    </div>
+                  );
+                })}
               </div>
             </div>
+
+            {/* RIGHT DARKER SIDEBAR (Matches reference 2-icon-tab sidebar: Players by Username & Live Tables) */}
+            <aside
+              className={`bg-[#263147]/65 border-l border-white/10 flex flex-col shrink-0 ${
+                compact ? 'w-[37%] min-w-[200px]' : 'w-[33%] min-w-[260px] max-w-[330px]'
+              }`}
+            >
+              {/* Two Icon Tabs with Luminous Sky-Blue Underline */}
+              <div className="grid grid-cols-2 border-b border-white/10 shrink-0">
+                <button
+                  type="button"
+                  onClick={() => setSidebarTab('players')}
+                  aria-label="Cari & Daftar Pemain"
+                  className={`relative flex items-center justify-center gap-1.5 transition-colors ${
+                    compact ? 'py-2.5' : 'py-4'
+                  } ${
+                    sidebarTab === 'players'
+                      ? 'text-white border-b-2 border-[#5bb8f6] bg-white/[0.03]'
+                      : 'text-white/45 hover:text-white/80'
+                  }`}
+                >
+                  <svg
+                    width={compact ? 17 : 20}
+                    height={compact ? 17 : 20}
+                    viewBox="0 0 24 24"
+                    fill="currentColor"
+                    aria-hidden="true"
+                  >
+                    <circle cx="9" cy="8" r="3.5" />
+                    <path d="M2 19c0-3 3.1-5 7-5s7 2 7 5" />
+                    <circle cx="17" cy="9" r="2.7" opacity="0.8" />
+                    <path d="M16.5 14.3c2.8.3 5.5 1.8 5.5 4.7h-4.5" opacity="0.8" />
+                  </svg>
+                  {incomingFriendCount > 0 && (
+                    <span className="min-w-[16px] h-4 px-1 rounded-full bg-[#f06595] text-white text-[9px] font-black flex items-center justify-center">
+                      {incomingFriendCount}
+                    </span>
+                  )}
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    setSidebarTab('tables');
+                    void fetchPublicRooms();
+                  }}
+                  aria-label="Meja Publik Aktif"
+                  className={`relative flex items-center justify-center gap-1.5 transition-colors ${
+                    compact ? 'py-2.5' : 'py-4'
+                  } ${
+                    sidebarTab === 'tables'
+                      ? 'text-white border-b-2 border-[#5bb8f6] bg-white/[0.03]'
+                      : 'text-white/45 hover:text-white/80'
+                  }`}
+                >
+                  <svg
+                    width={compact ? 17 : 20}
+                    height={compact ? 17 : 20}
+                    viewBox="0 0 24 24"
+                    fill="currentColor"
+                    aria-hidden="true"
+                  >
+                    <ellipse cx="12" cy="8" rx="9" ry="4" />
+                    <path d="M11 12h2v7h-2zM7 19h10v2H7z" />
+                  </svg>
+                  {publicRooms.length > 0 && (
+                    <span className="min-w-[16px] h-4 px-1 rounded-full bg-[#63e6be] text-[#0f2033] text-[9px] font-black flex items-center justify-center">
+                      {publicRooms.length}
+                    </span>
+                  )}
+                </button>
+              </div>
+
+              {/* SIDEBAR TAB 1: SEARCH & ADD PLAYERS BY USERNAME */}
+              {sidebarTab === 'players' && (
+                <div className="flex-1 min-h-0 flex flex-col overflow-hidden">
+                  {/* Inline Username Search Box */}
+                  <div className={`border-b border-white/10 shrink-0 ${compact ? 'p-2' : 'p-2.5'}`}>
+                    <div className="relative">
+                      <span className="pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2 text-[#63e6be] font-black text-[11px]">
+                        @
+                      </span>
+                      <input
+                        type="text"
+                        value={sidebarQuery}
+                        onChange={(e) => setSidebarQuery(e.target.value)}
+                        placeholder={
+                          lang === 'id' ? 'Cari username pemain...' : 'Search username...'
+                        }
+                        className={`w-full ref-input-filled rounded-xl pl-6 pr-2.5 font-medium ${
+                          compact ? 'h-7 text-[10px]' : 'h-8 text-xs'
+                        }`}
+                      />
+                    </div>
+                  </div>
+
+                  {/* Sidebar Column Header (PLAYER | LV | CHIPS) */}
+                  <div
+                    className={`grid grid-cols-[1fr_auto_auto] items-center gap-2 border-b border-white/8 uppercase tracking-wider text-white/45 font-semibold shrink-0 ${
+                      compact ? 'px-2.5 py-1.5 text-[8px]' : 'px-3.5 py-2 text-[9px]'
+                    }`}
+                  >
+                    <span>{lang === 'id' ? 'Player' : 'Player'}</span>
+                    <span>Chips</span>
+                    <span className="w-7 text-right">+</span>
+                  </div>
+
+                  {/* Scrollable Players List */}
+                  <div className="flex-1 min-h-0 overflow-y-auto no-scrollbar divide-y divide-white/8">
+                    {loadingSidebarPlayers ? (
+                      <p className="text-[11px] text-white/55 text-center py-6">Memuat pemain...</p>
+                    ) : sidebarPlayers.length === 0 ? (
+                      <p className="text-[11px] text-white/55 text-center py-6 px-3">
+                        {sidebarQuery.trim()
+                          ? `Tidak ada @${sidebarQuery.trim()}`
+                          : 'Belum ada pemain lain.'}
+                      </p>
+                    ) : (
+                      sidebarPlayers.map((p) => (
+                        <div
+                          key={p.id}
+                          className={`grid grid-cols-[1fr_auto_auto] items-center gap-2 hover:bg-white/[0.04] transition-colors ${
+                            compact ? 'px-2.5 py-1.5' : 'px-3.5 py-2.5'
+                          }`}
+                        >
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setViewedPlayer({
+                                playerId: p.id,
+                                displayName: p.displayName,
+                                username: p.username,
+                                avatar: p.avatar,
+                                chips: p.chips,
+                              })
+                            }
+                            className="flex items-center gap-2 min-w-0 text-left group"
+                          >
+                            <div className="relative shrink-0">
+                              <span
+                                className={`rounded-full sculpt-orb flex items-center justify-center font-black text-white group-hover:brightness-110 ${
+                                  compact ? 'w-6 h-6 text-[9px]' : 'w-8 h-8 text-[10px]'
+                                }`}
+                              >
+                                {p.avatar}
+                              </span>
+                              <span
+                                className={`absolute -bottom-0.5 -right-0.5 w-2 h-2 rounded-full border border-[#263147] ${
+                                  p.isOnline ? 'bg-[#63e6be]' : 'bg-slate-400'
+                                }`}
+                              />
+                            </div>
+                            <div className="min-w-0">
+                              <p
+                                className={`font-bold text-white/95 truncate leading-tight ${
+                                  compact ? 'text-[10px]' : 'text-xs'
+                                }`}
+                              >
+                                {p.displayName}
+                              </p>
+                              <p className="text-[9px] text-[#63e6be] truncate leading-tight">
+                                @{p.username}
+                              </p>
+                            </div>
+                          </button>
+
+                          <span
+                            className={`font-semibold tabular-nums text-[#dce6fa] shrink-0 ${
+                              compact ? 'text-[9px]' : 'text-[11px]'
+                            }`}
+                          >
+                            {p.chips >= 1_000_000
+                              ? `${(p.chips / 1_000_000).toFixed(1)}M`
+                              : p.chips >= 1_000
+                                ? `${Math.round(p.chips / 1_000)}K`
+                                : p.chips}
+                          </span>
+
+                          {p.friendshipStatus === 'none' ? (
+                            <button
+                              type="button"
+                              disabled={addingFriendId === p.id}
+                              onClick={() => void handleQuickAddPlayer(p)}
+                              title={`Tambah @${p.username}`}
+                              className="w-7 h-6 rounded-lg bg-[#63e6be]/20 hover:bg-[#63e6be]/35 border border-[#63e6be]/60 text-[#63e6be] font-black text-xs flex items-center justify-center disabled:opacity-40"
+                            >
+                              +
+                            </button>
+                          ) : p.friendshipStatus === 'friends' ? (
+                            <span
+                              title="Sudah Berteman"
+                              className="w-7 h-6 rounded-lg bg-[#63e6be]/15 text-[#63e6be] font-black text-[10px] flex items-center justify-center"
+                            >
+                              ✓
+                            </span>
+                          ) : (
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setViewedPlayer({
+                                  playerId: p.id,
+                                  displayName: p.displayName,
+                                  username: p.username,
+                                  avatar: p.avatar,
+                                  chips: p.chips,
+                                })
+                              }
+                              title="Lihat status pertemanan"
+                              className="w-7 h-6 rounded-lg bg-white/10 text-[#ffe6a3] font-black text-[10px] flex items-center justify-center"
+                            >
+                              ••
+                            </button>
+                          )}
+                        </div>
+                      ))
+                    )}
+                  </div>
+                </div>
+              )}
+
+              {/* SIDEBAR TAB 2: OPEN PUBLIC TABLES + QUICK PRIVATE CODE */}
+              {sidebarTab === 'tables' && (
+                <div className="flex-1 min-h-0 flex flex-col overflow-hidden">
+                  <div className="flex-1 min-h-0 overflow-y-auto no-scrollbar divide-y divide-white/8">
+                    {loadingList ? (
+                      <p className="text-[11px] text-white/55 text-center py-6">Memuat meja...</p>
+                    ) : publicRooms.length === 0 ? (
+                      <div className="p-4 text-center space-y-1.5">
+                        <p className="text-xs font-bold text-white/85">
+                          {lang === 'id' ? 'Belum ada meja terbuka' : 'No open tables'}
+                        </p>
+                        <p className="text-[10px] text-white/55">
+                          {lang === 'id'
+                            ? 'Klik JOIN di sebelah kiri untuk membuka meja baru.'
+                            : 'Click JOIN on the left to open a table.'}
+                        </p>
+                      </div>
+                    ) : (
+                      publicRooms.map((room) => (
+                        <div
+                          key={room.roomId}
+                          className={`flex items-center justify-between gap-2 hover:bg-white/[0.04] ${
+                            compact ? 'px-2.5 py-2' : 'px-3.5 py-2.5'
+                          }`}
+                        >
+                          <div className="min-w-0">
+                            <p className="text-xs font-bold text-white truncate">{room.name}</p>
+                            <p className="text-[10px] text-[#74c0fc]">
+                              {room.playerCount}/4 • {room.baseStake.toLocaleString()}
+                            </p>
+                          </div>
+                          <button
+                            type="button"
+                            data-sfx="enter_game"
+                            disabled={room.playerCount >= 4 || room.status === 'playing' || actionBusy}
+                            onClick={() => void joinRoom({ roomId: room.roomId })}
+                            className="ref-cta-btn rounded-lg px-2.5 py-1 text-[10px] font-extrabold text-white disabled:opacity-40 shrink-0"
+                          >
+                            {room.status === 'playing' ? 'MAIN' : 'JOIN'}
+                          </button>
+                        </div>
+                      ))
+                    )}
+                  </div>
+
+                  {/* Quick Private Room Code Bar */}
+                  <div className="border-t border-white/10 p-2.5 bg-black/15 shrink-0 flex gap-1.5">
+                    <input
+                      type="text"
+                      maxLength={8}
+                      value={inviteInput}
+                      onChange={(e) => setInviteInput(e.target.value.toUpperCase())}
+                      placeholder={lang === 'id' ? 'Kode Privat...' : 'Invite Code...'}
+                      className="flex-1 min-w-0 ref-input-outline rounded-xl px-2.5 h-8 text-[11px] font-mono uppercase tracking-wider"
+                    />
+                    <button
+                      type="button"
+                      data-sfx="enter_game"
+                      disabled={actionBusy || !inviteInput.trim() || !socketConnected}
+                      onClick={handleJoinCode}
+                      className="ref-cta-btn rounded-xl px-3 h-8 text-[10px] font-extrabold text-white disabled:opacity-40 shrink-0"
+                    >
+                      {lang === 'id' ? 'MASUK' : 'JOIN'}
+                    </button>
+                  </div>
+                </div>
+              )}
+            </aside>
           </div>
         )}
 
@@ -1001,11 +1560,30 @@ export function LobbyScreen() {
                   </thead>
                   <tbody className="divide-y divide-white/10">
                     {leaderboard.map((row) => (
-                      <tr key={row.userId}>
+                      <tr
+                        key={row.userId}
+                        onClick={() =>
+                          setViewedPlayer({
+                            playerId: row.userId,
+                            displayName: row.displayName,
+                            username: row.username,
+                            avatar: row.avatar,
+                            chips: row.chips,
+                          })
+                        }
+                        className="hover:bg-white/10 cursor-pointer transition-colors"
+                      >
                         <td className="py-2 pr-2 font-black text-[#63e6be] tabular-nums">
                           {row.rank}
                         </td>
-                        <td className="py-2 pr-2 font-bold text-white">{row.displayName}</td>
+                        <td className="py-2 pr-2">
+                          <span className="font-bold text-white">{row.displayName}</span>
+                          {row.username && (
+                            <span className="ml-1.5 text-[10px] font-semibold text-[#63e6be]">
+                              @{row.username}
+                            </span>
+                          )}
+                        </td>
                         <td className="py-2 pr-2 tabular-nums">
                           {row.wins}/{row.played}
                         </td>
@@ -1034,6 +1612,39 @@ export function LobbyScreen() {
 
       {showProfileModal && (
         <ProfileModal compact={compact} onClose={() => setShowProfileModal(false)} />
+      )}
+
+      {friendsModalTab && (
+        <FriendsModal
+          compact={compact}
+          initialTab={friendsModalTab}
+          onClose={() => setFriendsModalTab(null)}
+        />
+      )}
+
+      {viewedPlayer && (
+        <PlayerProfileModal
+          target={viewedPlayer}
+          compact={compact}
+          onClose={() => setViewedPlayer(null)}
+          onFriendshipChange={syncSidebarFriendship}
+        />
+      )}
+
+      {friendsModalTab && (
+        <FriendsModal
+          compact={compact}
+          initialTab={friendsModalTab}
+          onClose={() => setFriendsModalTab(null)}
+        />
+      )}
+
+      {viewedPlayer && (
+        <PlayerProfileModal
+          target={viewedPlayer}
+          compact={compact}
+          onClose={() => setViewedPlayer(null)}
+        />
       )}
 
       {showAdminModal && user.role === 'admin' && (
@@ -1150,63 +1761,6 @@ function HubMedallion({
           {label}
         </p>
         <p className="text-[9px] text-[#bfd0f0]">{sub}</p>
-      </div>
-    </button>
-  );
-}
-
-function StakeChipButton({
-  chip,
-  compact,
-  disabled,
-  onClick,
-}: {
-  chip: StakeChipTier;
-  compact: boolean;
-  disabled: boolean;
-  onClick: () => void;
-}) {
-  const chipSrc =
-    chip.tier === 'emerald'
-      ? '/icons/chip-green.png'
-      : chip.tier === 'sapphire'
-        ? '/icons/chip-blue.png'
-        : '/icons/chip-red.png';
-
-  return (
-    <button
-      type="button"
-      data-sfx="enter_game"
-      disabled={disabled}
-      onClick={onClick}
-      aria-label={`Meja taruhan ${chip.label} (${chip.tag})`}
-      className={`group relative rounded-full transition-transform duration-150 hover:scale-105 active:scale-95 disabled:opacity-45 flex items-center justify-center ${
-        compact ? 'w-[72px] h-[72px]' : 'w-24 h-24 sm:w-28 sm:h-28'
-      }`}
-    >
-      <img
-        src={chipSrc}
-        alt=""
-        width={512}
-        height={512}
-        draggable={false}
-        className="absolute inset-0 w-full h-full object-contain drop-shadow-[0_8px_14px_rgba(12,18,32,0.65)] pointer-events-none"
-      />
-      <div className="relative z-10 flex flex-col items-center justify-center text-center leading-none">
-        <span
-          className={`font-black tabular-nums text-[#ffe6a3] drop-shadow-[0_2px_4px_rgba(0,0,0,0.95)] ${
-            compact ? 'text-xs' : 'text-lg sm:text-xl'
-          }`}
-        >
-          {chip.label}
-        </span>
-        <span
-          className={`font-bold text-[#dbe7ff] drop-shadow-[0_1px_2px_rgba(0,0,0,0.95)] mt-0.5 ${
-            compact ? 'text-[7px]' : 'text-[10px]'
-          }`}
-        >
-          {chip.tag}
-        </span>
       </div>
     </button>
   );

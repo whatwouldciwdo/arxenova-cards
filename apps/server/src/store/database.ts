@@ -3,8 +3,11 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { Client, Pool } from 'pg';
 import {
+  FriendEntry,
+  FriendshipStatus,
   LeaderboardEntry,
   PlayerReport,
+  PublicPlayerProfile,
   ReportReason,
   UserProfile,
   UserRole,
@@ -18,12 +21,41 @@ export interface StoredUser extends UserProfile {
   lastLoginAt: string;
 }
 
+interface StoredFriendship {
+  requesterId: string;
+  addresseeId: string;
+  status: 'pending' | 'accepted';
+  createdAt: string;
+  updatedAt: string;
+}
+
 interface JsonDbSchema {
   users: Record<string, StoredUser>;
   emailIndex: Record<string, string>; // lowercased email -> userId
+  usernameIndex: Record<string, string>; // lowercased username -> userId
   transactions: WalletTransaction[];
   reports: PlayerReport[];
   blocks: Record<string, string[]>; // blockerId -> blockedId[]
+  friendships: StoredFriendship[];
+}
+
+export function sanitizeUsernameInput(raw: string): string {
+  return raw.trim().replace(/^@+/, '').toLowerCase();
+}
+
+export function isValidUsername(clean: string): boolean {
+  return /^[a-z0-9_]{3,20}$/.test(clean);
+}
+
+function deriveUsernameBase(seed: string): string {
+  const cleaned = seed
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9_]+/g, '_')
+    .replace(/^_+|_+$/g, '')
+    .replace(/_+/g, '_');
+  const base = cleaned.length >= 3 ? cleaned : `player_${cleaned || 'arx'}`;
+  return base.slice(0, 15).replace(/_+$/, '') || 'player';
 }
 
 const DATA_DIR = path.resolve(process.cwd(), 'data');
@@ -48,10 +80,12 @@ const DEFAULT_STATS: UserProfile['stats'] = {
 function normalizeUser(raw: Partial<StoredUser> & { id: string }): StoredUser {
   const now = new Date().toISOString();
   const displayName = raw.displayName || 'Pemain';
+  const username = raw.username ? sanitizeUsernameInput(raw.username) : '';
   return {
     id: raw.id,
     type: raw.type === 'registered' ? 'registered' : 'guest',
     role: raw.role === 'admin' ? 'admin' : 'user',
+    username,
     displayName,
     avatar: raw.avatar || displayName.slice(0, 2).toUpperCase(),
     email: raw.email,
@@ -111,9 +145,11 @@ export class Database {
   private data: JsonDbSchema = {
     users: {},
     emailIndex: {},
+    usernameIndex: {},
     transactions: [],
     reports: [],
     blocks: {},
+    friendships: [],
   };
 
   constructor() {
@@ -175,6 +211,7 @@ export class Database {
 
   async init(): Promise<void> {
     if (!this.pool) {
+      await this.backfillMissingJsonUsernames();
       console.log(`[DB] Running in local JSON fallback mode (${DB_FILE}). Set DATABASE_URL to use PostgreSQL.`);
       return;
     }
@@ -186,6 +223,7 @@ export class Database {
         id TEXT PRIMARY KEY,
         type TEXT NOT NULL DEFAULT 'guest',
         role TEXT NOT NULL DEFAULT 'user',
+        username TEXT,
         display_name TEXT NOT NULL,
         avatar TEXT NOT NULL DEFAULT 'AR',
         email TEXT UNIQUE,
@@ -199,6 +237,7 @@ export class Database {
         created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
         last_login_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
       );
+      ALTER TABLE users ADD COLUMN IF NOT EXISTS username TEXT;
       CREATE INDEX IF NOT EXISTS idx_users_email_lower ON users (LOWER(email));
 
       CREATE TABLE IF NOT EXISTS wallet_transactions (
@@ -233,9 +272,80 @@ export class Database {
         created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
         PRIMARY KEY (blocker_id, blocked_id)
       );
+
+      CREATE TABLE IF NOT EXISTS friendships (
+        requester_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        addressee_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        status TEXT NOT NULL DEFAULT 'pending',
+        created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+        updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+        PRIMARY KEY (requester_id, addressee_id),
+        CHECK (requester_id <> addressee_id)
+      );
+      CREATE INDEX IF NOT EXISTS idx_friendships_addressee ON friendships (addressee_id, status);
+      CREATE INDEX IF NOT EXISTS idx_friendships_requester ON friendships (requester_id, status);
+    `);
+
+    await this.backfillMissingPgUsernames();
+    await this.pool.query(`
+      CREATE UNIQUE INDEX IF NOT EXISTS idx_users_username_lower
+        ON users (LOWER(username))
+        WHERE username IS NOT NULL;
     `);
 
     console.log(`[DB] PostgreSQL connected (${this.pgConfig?.dbName}) and schema ensured.`);
+  }
+
+  private async backfillMissingJsonUsernames(): Promise<void> {
+    let changed = false;
+    for (const user of Object.values(this.data.users)) {
+      if (!user.username || !isValidUsername(user.username)) {
+        const seed =
+          user.role === 'admin'
+            ? 'admin'
+            : user.email
+              ? user.email.split('@')[0] || user.displayName
+              : user.displayName;
+        const generated = await this.generateUniqueUsername(seed);
+        user.username = generated;
+        this.data.usernameIndex[generated] = user.id;
+        changed = true;
+      } else {
+        this.data.usernameIndex[user.username] = user.id;
+      }
+    }
+    if (changed) this.saveJson();
+  }
+
+  private async backfillMissingPgUsernames(): Promise<void> {
+    if (!this.pool) return;
+    const res = await this.pool.query(
+      `SELECT id, role, email, display_name FROM users WHERE username IS NULL OR TRIM(username) = ''`,
+    );
+    for (const row of res.rows) {
+      const id = String(row.id);
+      const role = String(row.role ?? 'user');
+      const email = row.email ? String(row.email) : '';
+      const displayName = String(row.display_name ?? 'player');
+      const seed = role === 'admin' ? 'admin' : email ? email.split('@')[0] || displayName : displayName;
+      const username = await this.generateUniqueUsername(seed);
+      await this.pool.query('UPDATE users SET username = $2 WHERE id = $1', [id, username]);
+    }
+  }
+
+  async generateUniqueUsername(seed: string): Promise<string> {
+    const base = deriveUsernameBase(seed);
+    if (!(await this.getUserByUsername(base))) {
+      return base;
+    }
+    for (let attempt = 0; attempt < 25; attempt++) {
+      const suffix = crypto.randomInt(100, 9999);
+      const candidate = `${base.slice(0, 15)}_${suffix}`;
+      if (!(await this.getUserByUsername(candidate))) {
+        return candidate;
+      }
+    }
+    return `user_${crypto.randomBytes(4).toString('hex')}`;
   }
 
   async close(): Promise<void> {
@@ -252,6 +362,7 @@ export class Database {
         if (parsed && typeof parsed === 'object') {
           const users: Record<string, StoredUser> = {};
           const emailIndex: Record<string, string> = {};
+          const usernameIndex: Record<string, string> = {};
           const blocks: Record<string, string[]> = parsed.blocks ?? {};
           for (const [id, u] of Object.entries(parsed.users ?? {})) {
             const normalized = normalizeUser({
@@ -263,13 +374,18 @@ export class Database {
             if (normalized.email) {
               emailIndex[normalized.email.trim().toLowerCase()] = id;
             }
+            if (normalized.username) {
+              usernameIndex[normalized.username] = id;
+            }
           }
           this.data = {
             users,
             emailIndex,
+            usernameIndex,
             transactions: Array.isArray(parsed.transactions) ? parsed.transactions : [],
             reports: Array.isArray(parsed.reports) ? parsed.reports : [],
             blocks,
+            friendships: Array.isArray(parsed.friendships) ? parsed.friendships : [],
           };
         }
       }
@@ -293,6 +409,7 @@ export class Database {
       id: String(row.id),
       type: row.type === 'registered' ? 'registered' : 'guest',
       role: (row.role === 'admin' ? 'admin' : 'user') as UserRole,
+      username: row.username ? String(row.username) : '',
       displayName: String(row.display_name),
       avatar: String(row.avatar),
       email: row.email ? String(row.email) : undefined,
@@ -345,12 +462,56 @@ export class Database {
     return this.mapPgUserRow(row, blocked);
   }
 
+  async getUserByUsername(username: string): Promise<StoredUser | null> {
+    const clean = sanitizeUsernameInput(username);
+    if (!clean) return null;
+    if (!this.pool) {
+      const id = this.data.usernameIndex[clean];
+      return id ? this.getUserById(id) : null;
+    }
+    const res = await this.pool.query('SELECT * FROM users WHERE LOWER(username) = $1 LIMIT 1', [
+      clean,
+    ]);
+    if (res.rowCount === 0) return null;
+    const row = res.rows[0] as Record<string, unknown>;
+    const blocked = await this.getBlockedIds(String(row.id));
+    return this.mapPgUserRow(row, blocked);
+  }
+
+  async getUserByIdentifier(identifier: string): Promise<StoredUser | null> {
+    const trimmed = identifier.trim();
+    if (!trimmed) return null;
+    // If '@' appears after position 0, treat as email first (e.g. user@example.com)
+    if (trimmed.indexOf('@') > 0) {
+      const byEmail = await this.getUserByEmail(trimmed);
+      if (byEmail) return byEmail;
+      return this.getUserByUsername(trimmed);
+    }
+    const byUsername = await this.getUserByUsername(trimmed);
+    if (byUsername) return byUsername;
+    return this.getUserByEmail(trimmed);
+  }
+
   async saveUser(user: StoredUser): Promise<StoredUser> {
     const normalized = normalizeUser(user);
     if (!this.pool) {
+      const prev = this.data.users[normalized.id];
+      if (prev?.username && prev.username !== normalized.username) {
+        if (this.data.usernameIndex[prev.username] === normalized.id) {
+          delete this.data.usernameIndex[prev.username];
+        }
+      }
+      if (prev?.email && prev.email.toLowerCase() !== normalized.email?.toLowerCase()) {
+        if (this.data.emailIndex[prev.email.toLowerCase()] === normalized.id) {
+          delete this.data.emailIndex[prev.email.toLowerCase()];
+        }
+      }
       this.data.users[normalized.id] = normalized;
       if (normalized.email) {
         this.data.emailIndex[normalized.email.trim().toLowerCase()] = normalized.id;
+      }
+      if (normalized.username) {
+        this.data.usernameIndex[normalized.username] = normalized.id;
       }
       this.data.blocks[normalized.id] = [...normalized.blockedUserIds];
       this.saveJson();
@@ -359,15 +520,16 @@ export class Database {
 
     await this.pool.query(
       `INSERT INTO users (
-        id, type, role, display_name, avatar, email, password_hash, google_id,
+        id, type, role, username, display_name, avatar, email, password_hash, google_id,
         chips, level, stats, last_daily_bonus_at, last_refill_at, created_at, last_login_at
       ) VALUES (
-        $1, $2, $3, $4, $5, $6, $7, $8,
-        $9, $10, $11::jsonb, $12, $13, $14, $15
+        $1, $2, $3, $4, $5, $6, $7, $8, $9,
+        $10, $11, $12::jsonb, $13, $14, $15, $16
       )
       ON CONFLICT (id) DO UPDATE SET
         type = EXCLUDED.type,
         role = EXCLUDED.role,
+        username = EXCLUDED.username,
         display_name = EXCLUDED.display_name,
         avatar = EXCLUDED.avatar,
         email = EXCLUDED.email,
@@ -383,6 +545,7 @@ export class Database {
         normalized.id,
         normalized.type,
         normalized.role,
+        normalized.username || null,
         normalized.displayName,
         normalized.avatar,
         normalized.email ?? null,
@@ -459,7 +622,7 @@ export class Database {
 
   async updateProfile(
     userId: string,
-    input: { displayName?: string; avatar?: string },
+    input: { displayName?: string; username?: string; avatar?: string },
   ): Promise<{ ok: true; user: StoredUser } | { ok: false; error: string }> {
     const user = await this.getUserById(userId);
     if (!user) return { ok: false, error: 'Pengguna tidak ditemukan.' };
@@ -470,6 +633,21 @@ export class Database {
         return { ok: false, error: 'Nama tampilan harus 2 sampai 24 karakter.' };
       }
       user.displayName = cleanName;
+    }
+
+    if (typeof input.username === 'string') {
+      const cleanUsername = sanitizeUsernameInput(input.username);
+      if (!isValidUsername(cleanUsername)) {
+        return {
+          ok: false,
+          error: 'Username harus 3–20 karakter (huruf kecil, angka, atau underscore _).',
+        };
+      }
+      const existing = await this.getUserByUsername(cleanUsername);
+      if (existing && existing.id !== userId) {
+        return { ok: false, error: `Username @${cleanUsername} sudah dipakai pemain lain.` };
+      }
+      user.username = cleanUsername;
     }
 
     if (typeof input.avatar === 'string') {
@@ -624,13 +802,14 @@ export class Database {
 
   async listUsers(query?: string, limit = 50): Promise<UserProfile[]> {
     const safeLimit = Math.min(100, Math.max(1, limit));
-    const q = (query ?? '').trim().toLowerCase();
+    const q = (query ?? '').trim().replace(/^@+/, '').toLowerCase();
 
     if (!this.pool) {
       const all = Object.values(this.data.users)
         .filter((u) => {
           if (!q) return true;
           return (
+            u.username.toLowerCase().includes(q) ||
             u.displayName.toLowerCase().includes(q) ||
             (u.email?.toLowerCase().includes(q) ?? false) ||
             u.id.toLowerCase().includes(q)
@@ -645,7 +824,10 @@ export class Database {
       const pattern = `%${q}%`;
       const res = await this.pool.query(
         `SELECT * FROM users
-         WHERE LOWER(display_name) LIKE $1 OR LOWER(COALESCE(email, '')) LIKE $1 OR LOWER(id) LIKE $1
+         WHERE LOWER(COALESCE(username, '')) LIKE $1
+            OR LOWER(display_name) LIKE $1
+            OR LOWER(COALESCE(email, '')) LIKE $1
+            OR LOWER(id) LIKE $1
          ORDER BY last_login_at DESC
          LIMIT $2`,
         [pattern, safeLimit],
@@ -658,6 +840,375 @@ export class Database {
       [safeLimit],
     );
     return res.rows.map((r) => this.toPublicProfile(this.mapPgUserRow(r as Record<string, unknown>)));
+  }
+
+  async getFriendshipStatus(viewerId: string, targetId: string): Promise<FriendshipStatus> {
+    if (viewerId === targetId) return 'none';
+    if (!this.pool) {
+      const match = this.data.friendships.find(
+        (f) =>
+          (f.requesterId === viewerId && f.addresseeId === targetId) ||
+          (f.requesterId === targetId && f.addresseeId === viewerId),
+      );
+      if (!match) return 'none';
+      if (match.status === 'accepted') return 'friends';
+      return match.requesterId === viewerId ? 'outgoing_pending' : 'incoming_pending';
+    }
+
+    const res = await this.pool.query(
+      `SELECT requester_id, addressee_id, status FROM friendships
+       WHERE (requester_id = $1 AND addressee_id = $2)
+          OR (requester_id = $2 AND addressee_id = $1)
+       LIMIT 1`,
+      [viewerId, targetId],
+    );
+    if (res.rowCount === 0) return 'none';
+    const row = res.rows[0] as { requester_id: string; status: string };
+    if (row.status === 'accepted') return 'friends';
+    return row.requester_id === viewerId ? 'outgoing_pending' : 'incoming_pending';
+  }
+
+  private async getFriendshipMap(viewerId: string): Promise<Map<string, FriendshipStatus>> {
+    const map = new Map<string, FriendshipStatus>();
+    if (!this.pool) {
+      for (const f of this.data.friendships) {
+        if (f.requesterId === viewerId) {
+          map.set(f.addresseeId, f.status === 'accepted' ? 'friends' : 'outgoing_pending');
+        } else if (f.addresseeId === viewerId) {
+          map.set(f.requesterId, f.status === 'accepted' ? 'friends' : 'incoming_pending');
+        }
+      }
+      return map;
+    }
+
+    const res = await this.pool.query(
+      `SELECT requester_id, addressee_id, status FROM friendships
+       WHERE requester_id = $1 OR addressee_id = $1`,
+      [viewerId],
+    );
+    for (const row of res.rows) {
+      const reqId = String(row.requester_id);
+      const addId = String(row.addressee_id);
+      const status = String(row.status);
+      if (reqId === viewerId) {
+        map.set(addId, status === 'accepted' ? 'friends' : 'outgoing_pending');
+      } else {
+        map.set(reqId, status === 'accepted' ? 'friends' : 'incoming_pending');
+      }
+    }
+    return map;
+  }
+
+  async getPublicPlayerProfile(
+    targetId: string,
+    viewerId: string,
+    onlineUserIds: Set<string>,
+  ): Promise<PublicPlayerProfile | null> {
+    const target = await this.getUserById(targetId);
+    if (!target) return null;
+    const [friendshipStatus, blockedIds] = await Promise.all([
+      this.getFriendshipStatus(viewerId, target.id),
+      this.getBlockedIds(viewerId),
+    ]);
+    return {
+      id: target.id,
+      username: target.username,
+      displayName: target.displayName,
+      avatar: target.avatar,
+      type: target.type,
+      role: target.role,
+      level: target.level,
+      chips: target.chips,
+      stats: target.stats,
+      isOnline: onlineUserIds.has(target.id),
+      friendshipStatus,
+      isBlocked: blockedIds.includes(target.id),
+    };
+  }
+
+  async searchPlayersByUsername(
+    query: string,
+    viewerId: string,
+    onlineUserIds: Set<string>,
+    limit = 20,
+  ): Promise<PublicPlayerProfile[]> {
+    const safeLimit = Math.min(40, Math.max(1, limit));
+    const q = sanitizeUsernameInput(query);
+    const [friendshipMap, blockedIds] = await Promise.all([
+      this.getFriendshipMap(viewerId),
+      this.getBlockedIds(viewerId),
+    ]);
+    const blockedSet = new Set(blockedIds);
+
+    let matches: StoredUser[] = [];
+    if (!this.pool) {
+      const candidates = Object.values(this.data.users).filter((u) => u.id !== viewerId);
+      if (!q) {
+        matches = candidates
+          .sort((a, b) => {
+            const aOn = onlineUserIds.has(a.id) ? 1 : 0;
+            const bOn = onlineUserIds.has(b.id) ? 1 : 0;
+            if (bOn !== aOn) return bOn - aOn;
+            return new Date(b.lastLoginAt).getTime() - new Date(a.lastLoginAt).getTime();
+          })
+          .slice(0, safeLimit);
+      } else {
+        const scored = candidates
+          .map((u) => {
+            const uname = u.username.toLowerCase();
+            const dname = u.displayName.toLowerCase();
+            let score = 0;
+            if (uname === q) score = 100;
+            else if (uname.startsWith(q)) score = 80;
+            else if (uname.includes(q)) score = 60;
+            else if (dname.includes(q)) score = 30;
+            return { u, score };
+          })
+          .filter((x) => x.score > 0)
+          .sort(
+            (a, b) =>
+              b.score - a.score ||
+              new Date(b.u.lastLoginAt).getTime() - new Date(a.u.lastLoginAt).getTime(),
+          )
+          .slice(0, safeLimit);
+        matches = scored.map((x) => x.u);
+      }
+    } else if (!q) {
+      const res = await this.pool.query(
+        `SELECT * FROM users WHERE id <> $1 ORDER BY last_login_at DESC LIMIT $2`,
+        [viewerId, safeLimit],
+      );
+      matches = res.rows.map((r) => this.mapPgUserRow(r as Record<string, unknown>));
+    } else {
+      const exact = q;
+      const prefix = `${q}%`;
+      const contains = `%${q}%`;
+      const res = await this.pool.query(
+        `SELECT * FROM users
+         WHERE id <> $1
+           AND (LOWER(COALESCE(username, '')) LIKE $4 OR LOWER(display_name) LIKE $4)
+         ORDER BY
+           CASE
+             WHEN LOWER(COALESCE(username, '')) = $2 THEN 0
+             WHEN LOWER(COALESCE(username, '')) LIKE $3 THEN 1
+             WHEN LOWER(COALESCE(username, '')) LIKE $4 THEN 2
+             ELSE 3
+           END,
+           last_login_at DESC
+         LIMIT $5`,
+        [viewerId, exact, prefix, contains, safeLimit],
+      );
+      matches = res.rows.map((r) => this.mapPgUserRow(r as Record<string, unknown>));
+    }
+
+    return matches.map((u) => ({
+      id: u.id,
+      username: u.username,
+      displayName: u.displayName,
+      avatar: u.avatar,
+      type: u.type,
+      role: u.role,
+      level: u.level,
+      chips: u.chips,
+      stats: u.stats,
+      isOnline: onlineUserIds.has(u.id),
+      friendshipStatus: friendshipMap.get(u.id) ?? 'none',
+      isBlocked: blockedSet.has(u.id),
+    }));
+  }
+
+  async sendFriendRequest(
+    requesterId: string,
+    targetId: string,
+  ): Promise<
+    | { ok: true; status: FriendshipStatus; target: StoredUser; autoAccepted: boolean }
+    | { ok: false; error: string }
+  > {
+    if (requesterId === targetId) {
+      return { ok: false, error: 'Tidak dapat menambahkan diri sendiri sebagai teman.' };
+    }
+    const target = await this.getUserById(targetId);
+    if (!target) {
+      return { ok: false, error: 'Pemain tidak ditemukan.' };
+    }
+
+    const current = await this.getFriendshipStatus(requesterId, targetId);
+    if (current === 'friends') {
+      return { ok: true, status: 'friends', target, autoAccepted: false };
+    }
+    if (current === 'outgoing_pending') {
+      return { ok: true, status: 'outgoing_pending', target, autoAccepted: false };
+    }
+
+    const now = new Date().toISOString();
+
+    // Mutual request -> auto-accept!
+    if (current === 'incoming_pending') {
+      if (!this.pool) {
+        const existing = this.data.friendships.find(
+          (f) => f.requesterId === targetId && f.addresseeId === requesterId,
+        );
+        if (existing) {
+          existing.status = 'accepted';
+          existing.updatedAt = now;
+          this.saveJson();
+        }
+      } else {
+        await this.pool.query(
+          `UPDATE friendships SET status = 'accepted', updated_at = $3
+           WHERE requester_id = $1 AND addressee_id = $2`,
+          [targetId, requesterId, now],
+        );
+      }
+      return { ok: true, status: 'friends', target, autoAccepted: true };
+    }
+
+    if (!this.pool) {
+      this.data.friendships.push({
+        requesterId,
+        addresseeId: targetId,
+        status: 'pending',
+        createdAt: now,
+        updatedAt: now,
+      });
+      this.saveJson();
+    } else {
+      await this.pool.query(
+        `INSERT INTO friendships (requester_id, addressee_id, status, created_at, updated_at)
+         VALUES ($1, $2, 'pending', $3, $3)
+         ON CONFLICT (requester_id, addressee_id) DO NOTHING`,
+        [requesterId, targetId, now],
+      );
+    }
+    return { ok: true, status: 'outgoing_pending', target, autoAccepted: false };
+  }
+
+  async respondFriendRequest(
+    userId: string,
+    requesterId: string,
+    accept: boolean,
+  ): Promise<{ ok: true; status: FriendshipStatus; requester: StoredUser } | { ok: false; error: string }> {
+    const requester = await this.getUserById(requesterId);
+    if (!requester) {
+      return { ok: false, error: 'Pengguna tidak ditemukan.' };
+    }
+
+    const current = await this.getFriendshipStatus(userId, requesterId);
+    if (current !== 'incoming_pending') {
+      return { ok: false, error: 'Permintaan pertemanan tidak ditemukan atau sudah diproses.' };
+    }
+
+    const now = new Date().toISOString();
+    if (accept) {
+      if (!this.pool) {
+        const row = this.data.friendships.find(
+          (f) => f.requesterId === requesterId && f.addresseeId === userId,
+        );
+        if (row) {
+          row.status = 'accepted';
+          row.updatedAt = now;
+          this.saveJson();
+        }
+      } else {
+        await this.pool.query(
+          `UPDATE friendships SET status = 'accepted', updated_at = $3
+           WHERE requester_id = $1 AND addressee_id = $2`,
+          [requesterId, userId, now],
+        );
+      }
+      return { ok: true, status: 'friends', requester };
+    }
+
+    await this.removeFriend(userId, requesterId);
+    return { ok: true, status: 'none', requester };
+  }
+
+  async removeFriend(userId: string, targetId: string): Promise<void> {
+    if (!this.pool) {
+      this.data.friendships = this.data.friendships.filter(
+        (f) =>
+          !(
+            (f.requesterId === userId && f.addresseeId === targetId) ||
+            (f.requesterId === targetId && f.addresseeId === userId)
+          ),
+      );
+      this.saveJson();
+      return;
+    }
+
+    await this.pool.query(
+      `DELETE FROM friendships
+       WHERE (requester_id = $1 AND addressee_id = $2)
+          OR (requester_id = $2 AND addressee_id = $1)`,
+      [userId, targetId],
+    );
+  }
+
+  async listFriends(userId: string, onlineUserIds: Set<string>): Promise<FriendEntry[]> {
+    const entries: FriendEntry[] = [];
+    if (!this.pool) {
+      for (const f of this.data.friendships) {
+        if (f.requesterId !== userId && f.addresseeId !== userId) continue;
+        const otherId = f.requesterId === userId ? f.addresseeId : f.requesterId;
+        const other = this.data.users[otherId];
+        if (!other) continue;
+        const status: FriendEntry['status'] =
+          f.status === 'accepted'
+            ? 'accepted'
+            : f.addresseeId === userId
+              ? 'incoming'
+              : 'outgoing';
+        entries.push({
+          userId: other.id,
+          username: other.username,
+          displayName: other.displayName,
+          avatar: other.avatar,
+          level: other.level,
+          chips: other.chips,
+          isOnline: onlineUserIds.has(other.id),
+          status,
+          since: f.updatedAt || f.createdAt,
+        });
+      }
+    } else {
+      const res = await this.pool.query(
+        `SELECT f.requester_id, f.addressee_id, f.status, f.updated_at,
+                u.id AS other_id, u.username, u.display_name, u.avatar, u.level, u.chips
+         FROM friendships f
+         JOIN users u ON u.id = CASE WHEN f.requester_id = $1 THEN f.addressee_id ELSE f.requester_id END
+         WHERE f.requester_id = $1 OR f.addressee_id = $1
+         ORDER BY f.updated_at DESC`,
+        [userId],
+      );
+      for (const r of res.rows) {
+        const reqId = String(r.requester_id);
+        const rawStatus = String(r.status);
+        const otherId = String(r.other_id);
+        const status: FriendEntry['status'] =
+          rawStatus === 'accepted' ? 'accepted' : reqId === userId ? 'outgoing' : 'incoming';
+        entries.push({
+          userId: otherId,
+          username: r.username ? String(r.username) : '',
+          displayName: String(r.display_name),
+          avatar: String(r.avatar),
+          level: Number(r.level ?? 1),
+          chips: Number(r.chips ?? 0),
+          isOnline: onlineUserIds.has(otherId),
+          status,
+          since: r.updated_at ? new Date(String(r.updated_at)).toISOString() : new Date().toISOString(),
+        });
+      }
+    }
+
+    const order: Record<FriendEntry['status'], number> = { incoming: 0, accepted: 1, outgoing: 2 };
+    entries.sort((a, b) => {
+      const aOrd = order[a.status] ?? 99;
+      const bOrd = order[b.status] ?? 99;
+      if (aOrd !== bOrd) return aOrd - bOrd;
+      if (a.isOnline !== b.isOnline) return a.isOnline ? -1 : 1;
+      return new Date(b.since).getTime() - new Date(a.since).getTime();
+    });
+    return entries;
   }
 
   async blockUser(blockerId: string, targetId: string): Promise<string[]> {
@@ -828,6 +1379,7 @@ export class Database {
       return eligible.slice(0, safeLimit).map((u, idx) => ({
         rank: idx + 1,
         userId: u.id,
+        username: u.username,
         displayName: u.displayName,
         avatar: u.avatar,
         wins: u.stats.capsa.multiplayerWon,
@@ -840,7 +1392,7 @@ export class Database {
     }
 
     const res = await this.pool.query(
-      `SELECT id, display_name, avatar, chips,
+      `SELECT id, username, display_name, avatar, chips,
               COALESCE((stats->'capsa'->>'multiplayerWon')::int, 0) AS mp_won,
               COALESCE((stats->'capsa'->>'multiplayerPlayed')::int, 0) AS mp_played
        FROM users
@@ -856,6 +1408,7 @@ export class Database {
       return {
         rank: idx + 1,
         userId: String(r.id),
+        username: r.username ? String(r.username) : undefined,
         displayName: String(r.display_name),
         avatar: String(r.avatar),
         wins,
@@ -871,6 +1424,7 @@ export class Database {
       id: user.id,
       type: user.type,
       role: user.role ?? 'user',
+      username: user.username,
       displayName: user.displayName,
       avatar: user.avatar,
       email: user.email,
