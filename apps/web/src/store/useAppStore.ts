@@ -78,14 +78,12 @@ interface AppState {
   lang: Lang;
   soundEnabled: boolean;
   fourColorDeck: boolean;
-  autoPassEnabled: boolean;
   tableTheme: 'slate' | 'emerald';
   cardStyle: 'modern' | 'classic';
 
   setLang: (lang: Lang) => void;
   toggleSound: () => void;
   toggleFourColorDeck: () => void;
-  toggleAutoPass: () => void;
   toggleTableTheme: () => void;
   toggleCardStyle: () => void;
   clearPendingJoinCode: () => void;
@@ -149,7 +147,6 @@ interface AppState {
 }
 
 const TOKEN_KEY = 'arxenova_token';
-const AUTOPASS_KEY = 'arxenova_autopass';
 
 export const useAppStore = create<AppState>((set, get) => ({
   token: localStorage.getItem(TOKEN_KEY),
@@ -171,7 +168,6 @@ export const useAppStore = create<AppState>((set, get) => ({
   lang: 'en',
   soundEnabled: true,
   fourColorDeck: true,
-  autoPassEnabled: localStorage.getItem(AUTOPASS_KEY) === 'true',
   tableTheme: 'slate',
   cardStyle: 'modern',
 
@@ -187,16 +183,6 @@ export const useAppStore = create<AppState>((set, get) => ({
   },
 
   toggleFourColorDeck: () => set({ fourColorDeck: !get().fourColorDeck }),
-
-  toggleAutoPass: () => {
-    const next = !get().autoPassEnabled;
-    try {
-      localStorage.setItem(AUTOPASS_KEY, String(next));
-    } catch {
-      // ignore storage error
-    }
-    set({ autoPassEnabled: next });
-  },
 
   clearPendingJoinCode: () => {
     clearPendingJoinStorage();

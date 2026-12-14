@@ -62,12 +62,10 @@ export function CapsaTable() {
     lang,
     soundEnabled,
     fourColorDeck,
-    autoPassEnabled,
     tableTheme,
     cardStyle,
     toggleSound,
     toggleFourColorDeck,
-    toggleAutoPass,
     toggleTableTheme,
     toggleCardStyle,
     playCards,
@@ -314,7 +312,8 @@ export function CapsaTable() {
 
   const hasLegalPlay = legalPlays.length > 0;
 
-  // Auto-Pass when enabled, it is our turn, a table play exists, and zero legal combos exist
+  // Always-on Auto-Pass: triggers ONLY when it is our turn, a table play exists,
+  // we still hold cards, and literally ZERO legal card/combination in hand can beat the table.
   useEffect(() => {
     const waiting = Boolean(activeRoom?.isWaiting || state?.mySeatIndex === null);
     const myTurnNow =
@@ -323,13 +322,13 @@ export function CapsaTable() {
     const countingDownNow = Boolean(activeRoom?.countdownSeconds && activeRoom.countdownSeconds > 0);
 
     if (
-      !autoPassEnabled ||
       !canPassNow ||
       hasLegalPlay ||
       submitting ||
       countingDownNow ||
       isDealing ||
-      !state
+      !state ||
+      state.myHand.length === 0
     ) {
       setAutoPassing(false);
       return;
@@ -348,8 +347,8 @@ export function CapsaTable() {
             setSelected([]);
             showToast(
               lang === 'id'
-                ? 'Auto-Pass: tidak ada kombinasi legal.'
-                : 'Auto-passed (no legal combo).',
+                ? 'Auto-Pass: tidak ada kartu yang bisa melawan.'
+                : 'Auto-passed: no legal card can beat the table.',
             );
           }
         })
@@ -357,20 +356,20 @@ export function CapsaTable() {
           setSubmitting(false);
           setAutoPassing(false);
         });
-    }, 900);
+    }, 850);
 
     return () => {
       clearTimeout(timer);
       setAutoPassing(false);
     };
   }, [
-    autoPassEnabled,
     activeRoom?.isWaiting,
     activeRoom?.countdownSeconds,
     state?.phase,
     state?.currentTurnSeat,
     state?.mySeatIndex,
     state?.tablePlay,
+    state?.myHand.length,
     state?.roundNumber,
     state?.version,
     hasLegalPlay,
@@ -891,17 +890,6 @@ export function CapsaTable() {
               ✕
             </button>
           </div>
-
-          <button
-            type="button"
-            onClick={toggleAutoPass}
-            className="w-full min-h-[34px] px-3 rounded-xl bg-white/10 hover:bg-white/15 text-xs font-semibold flex items-center justify-between"
-          >
-            <span>Auto-Pass</span>
-            <span className={`font-bold ${autoPassEnabled ? 'text-[#63e6be]' : 'text-white/55'}`}>
-              {autoPassEnabled ? 'ON' : 'OFF'}
-            </span>
-          </button>
 
           <button
             type="button"
@@ -1671,7 +1659,7 @@ export function CapsaTable() {
               ) : null}
             </button>
 
-            <div className={`leading-tight ${compact ? 'text-[10px]' : 'text-xs'}`}>
+            <div className={`relative leading-tight ${compact ? 'text-[10px]' : 'text-xs'}`}>
               <p className="font-extrabold text-[#f1f5ff] flex items-center gap-1">
                 <span className="truncate max-w-[78px] sm:max-w-[120px]">
                   {mySeat?.displayName ?? user.displayName}
@@ -1690,7 +1678,7 @@ export function CapsaTable() {
                 {formatShortChips(mySeat?.chips ?? user.chips)}
               </p>
               {myShowOff && isMyShowOffExpanded && (
-                <div className="flex items-center gap-0.5 mt-0.5">
+                <div className="absolute bottom-full left-0 mb-1.5 z-30 flex items-center gap-0.5 glass-panel rounded-xl px-1.5 py-1 animate-show-reveal">
                   {myShowOff.cards.map((cid) => (
                     <MiniCardPill
                       key={cid}
@@ -1746,13 +1734,13 @@ export function CapsaTable() {
           </div>
         ) : (
           <>
-            {/* Center-Bottom: 13-Card Hand + Floating "GROUP" Button directly above selected cards */}
+            {/* Center-Bottom: Fixed-height 13-Card Hand + Floating "GROUP" Strip (table never resizes on group/ungroup!) */}
             <div className="flex-1 min-w-0 relative flex flex-col items-center">
           {/* Floating GROUP / UNGROUP pill strip directly above selected cards */}
           {selected.length > 0 && state.phase === 'PLAYING' && (
             <div
               className={`absolute left-1/2 -translate-x-1/2 z-30 flex items-center gap-1.5 whitespace-nowrap ${
-                compact ? '-top-6' : '-top-8'
+                compact ? '-top-3.5' : '-top-5'
               }`}
             >
               <button
@@ -1788,17 +1776,23 @@ export function CapsaTable() {
             </div>
           )}
 
-          {/* Hand Cards Row */}
-          <div className={`w-full overflow-x-auto no-scrollbar ${compact ? 'pt-3.5' : 'pt-4'}`}>
+          {/* Hand Cards Row — locked constant height so adding/removing card groups NEVER shrinks or grows the oval table */}
+          <div
+            className={`w-full overflow-x-auto no-scrollbar flex items-end ${
+              compact ? 'h-[94px]' : 'h-[116px] sm:h-[140px]'
+            }`}
+          >
             {state.myHand.length === 0 ? (
-              <p className="text-center text-xs text-white/60 py-3">
-                {state.phase === 'WAITING'
-                  ? 'Kartu dibagikan setelah mulai...'
-                  : 'Kartu habis!'}
-              </p>
+              <div className="w-full h-full flex items-center justify-center">
+                <p className="text-center text-xs text-white/60">
+                  {state.phase === 'WAITING'
+                    ? 'Kartu dibagikan setelah mulai...'
+                    : 'Kartu habis!'}
+                </p>
+              </div>
             ) : (
               <div
-                className={`flex justify-center items-end min-w-max px-1 ${
+                className={`flex items-end min-w-max mx-auto px-1 ${
                   compact ? 'gap-1.5' : 'gap-2.5'
                 }`}
               >
@@ -1810,10 +1804,10 @@ export function CapsaTable() {
                     <div
                       key={`custom-grp-${gIdx}-${grpCards.join('-')}`}
                       className={`relative flex flex-col items-center rounded-xl bg-[#273247]/80 border border-[#63e6be]/65 ${
-                        compact ? 'px-1 pt-1 pb-0.5' : 'px-1.5 pt-1.5 pb-1'
+                        compact ? 'px-1 pt-0.5 pb-0.5' : 'px-1.5 pt-1 pb-1'
                       }`}
                     >
-                      <div className="w-full flex items-center justify-between gap-1 px-0.5">
+                      <div className="w-full flex items-center justify-between gap-1 px-0.5 leading-none">
                         <button
                           type="button"
                           onClick={() => setSelected(grpCards)}
@@ -1830,7 +1824,7 @@ export function CapsaTable() {
                           ✕
                         </button>
                       </div>
-                      <div className={`flex items-end ${compact ? 'pt-1' : 'pt-1.5 gap-1'}`}>
+                      <div className={`flex items-end ${compact ? 'pt-0.5' : 'pt-1 gap-1'}`}>
                         {grpCards.map((cardId, cIdx) => (
                           <PlayingCard
                             key={cardId}
@@ -1851,7 +1845,7 @@ export function CapsaTable() {
 
                 {/* Remaining Sorted Ungrouped Hand */}
                 {ungroupedSortedHand.length > 0 && (
-                  <div className={`flex items-end ${compact ? '' : 'gap-1'}`}>
+                  <div className={`flex items-end ${compact ? 'pb-0.5' : 'gap-1 pb-1'}`}>
                     {ungroupedSortedHand.map((cardId, idx) => (
                       <PlayingCard
                         key={cardId}
@@ -1874,45 +1868,22 @@ export function CapsaTable() {
         </div>
 
         {/* Bottom-Right: Sculpted Action Cluster (Reference UI: mini pills top + Pink Pass & Cyan Play bottom!) */}
-        <div className={`flex flex-col items-end shrink-0 ${compact ? 'gap-1' : 'gap-1.5'}`}>
-          {/* Subtle Auto-Pass / No Legal Play Banner */}
-          {autoPassing ? (
-            <span className="px-2.5 py-0.5 rounded-full bg-[#ffe399]/20 border border-[#ffe399]/60 text-[#ffe6a3] text-[10px] font-bold animate-pulse">
-              {lang === 'id' ? 'Auto-Pass aktif...' : 'Auto-passing...'}
+        <div className={`relative flex flex-col items-end shrink-0 ${compact ? 'gap-1' : 'gap-1.5'}`}>
+          {/* Floating Auto-Pass indicator (absolute so it never shifts footer/table height) */}
+          {autoPassing && (
+            <span className="pointer-events-none absolute -top-6 right-0 whitespace-nowrap px-2.5 py-0.5 rounded-full bg-[#ffe399]/20 border border-[#ffe399]/60 text-[#ffe6a3] text-[10px] font-bold animate-pulse">
+              {lang === 'id' ? 'Tidak ada kartu lawan • Auto-Pass...' : 'No legal play • Auto-passing...'}
             </span>
-          ) : isMyTurn && canPass && !hasLegalPlay ? (
-            <span className="px-2.5 py-0.5 rounded-full bg-[#d4447c]/25 border border-[#ff87a6]/60 text-[#ffc9de] text-[10px] font-bold">
-              {lang === 'id' ? 'Tidak ada kartu lawan — tekan Pass' : 'No legal play — Press Pass'}
-            </span>
-          ) : null}
+          )}
 
-          {/* Top Mini Utility Pills: Auto-Pass + Sort + Hint */}
+          {/* Top Mini Utility Pills: Sort + Hint */}
           <div className="flex items-center gap-1">
-            <button
-              type="button"
-              onClick={toggleAutoPass}
-              title={
-                lang === 'id'
-                  ? 'Otomatis Pass jika tidak ada kombinasi legal'
-                  : 'Automatically Pass when no legal combo exists'
-              }
-              className={`sculpt-btn rounded-xl font-bold flex items-center gap-1 ${
-                compact ? 'min-h-[26px] px-2 text-[9px]' : 'min-h-[34px] px-2.5 text-[11px]'
-              } ${autoPassEnabled ? 'ring-1 ring-[#63e6be]/80 text-[#98f0e0]' : 'text-white/70'}`}
-            >
-              <span
-                className={`w-1.5 h-1.5 rounded-full ${
-                  autoPassEnabled ? 'bg-[#63e6be] shadow-[0_0_6px_#63e6be]' : 'bg-white/35'
-                }`}
-              />
-              <span>Auto-Pass</span>
-            </button>
             <button
               type="button"
               onClick={() => setSortMode((m) => (m === 'rank' ? 'suit' : 'rank'))}
               title={lang === 'id' ? 'Ubah urutan kartu (Shortcut: S)' : 'Toggle sort order (Key: S)'}
               className={`sculpt-btn rounded-xl font-bold text-[#e5eeff] ${
-                compact ? 'min-h-[26px] px-2 text-[10px]' : 'min-h-[34px] px-3 text-xs'
+                compact ? 'min-h-[26px] px-2.5 text-[10px]' : 'min-h-[34px] px-3 text-xs'
               }`}
             >
               {sortMode === 'rank' ? (lang === 'id' ? 'Angka' : 'Rank') : lang === 'id' ? 'Jenis' : 'Suit'}

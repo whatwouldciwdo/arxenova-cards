@@ -476,8 +476,8 @@ export function CapsaTutorialModal({
                   </p>
                   <p className="text-[11px] text-[#dce6fa] leading-snug">
                     {lang === 'id'
-                      ? 'Aktifkan Auto-Pass di meja agar otomatis lewat saat tidak ada kartu lawan. Di desktop: Enter (Banting), P (Pass), H (Petunjuk), S (Urut).'
-                      : 'Enable Auto-Pass at the table to auto-skip unwinnable turns. Desktop keys: Enter (Play), P (Pass), H (Hint), S (Sort).'}
+                      ? 'Auto-Pass selalu aktif otomatis saat sama sekali tidak ada kartu yang bisa melawan. Di desktop: Enter (Banting), P (Pass), H (Petunjuk), S (Urut).'
+                      : 'Auto-Pass is always active and triggers automatically when zero cards can beat the table. Desktop keys: Enter (Play), P (Pass), H (Hint), S (Sort).'}
                   </p>
                 </div>
               </div>
