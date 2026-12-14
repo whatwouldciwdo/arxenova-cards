@@ -68,6 +68,21 @@ export function App() {
       });
   }, [user, socketConnected, pendingJoinCode, clearPendingJoinCode, joinRoom, showToast, lang]);
 
+  // Unlock WebAudio on the very first user gesture so turn/bot sounds are never muted by autoplay policy
+  useEffect(() => {
+    const unlockOnce = () => {
+      sound.unlock();
+      window.removeEventListener('pointerdown', unlockOnce, true);
+      window.removeEventListener('keydown', unlockOnce, true);
+    };
+    window.addEventListener('pointerdown', unlockOnce, true);
+    window.addEventListener('keydown', unlockOnce, true);
+    return () => {
+      window.removeEventListener('pointerdown', unlockOnce, true);
+      window.removeEventListener('keydown', unlockOnce, true);
+    };
+  }, []);
+
   // Global UI SFX handler: plays crisp menu_click on every menu button,
   // distinct enter_game sound when entering a game table, and soft card_select on cards.
   useEffect(() => {

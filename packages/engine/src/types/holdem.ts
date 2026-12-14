@@ -115,6 +115,14 @@ export interface HoldemLastAction {
   amount?: number;
 }
 
+export interface HoldemActorEvent {
+  seatIndex: number;
+  playerId: string;
+  displayName: string;
+  type: HoldemActionType;
+  amount?: number;
+}
+
 export interface HoldemSeatState {
   seatIndex: number;
   playerId: string;
@@ -214,6 +222,7 @@ export interface HoldemEngineState {
   currentBet: number;
   minRaiseIncrement: number;
   pots: HoldemPot[];
+  lastActorAction: HoldemActorEvent | null;
   lastResult: HoldemHandResult | null;
   handHistory: HoldemHandHistoryEntry[];
 }
@@ -261,6 +270,7 @@ export interface HoldemClientState {
   totalPot: number;
   legalActions: HoldemLegalActions | null;
   turnDeadline: number | null;
+  lastActorAction: HoldemActorEvent | null;
   lastResult: HoldemHandResult | null;
   handHistory: HoldemHandHistoryEntry[];
 }

@@ -366,28 +366,90 @@ export const useAppStore = create<AppState>((set, get) => ({
     socket.on('holdem:state', (payload) => {
       const prev = get().activeHoldemRoom;
       const prevHand = prev?.state.handNumber ?? 0;
+      const prevPhase = prev?.state.phase;
       const prevBoardLen = prev?.state.communityCards.length ?? 0;
       const prevVersion = prev?.state.version ?? -1;
+      const prevTurnSeat = prev?.state.currentTurnSeat ?? null;
 
-      if (payload.state.handNumber > prevHand && payload.state.phase === 'PREFLOP') {
+      const nextHand = payload.state.handNumber;
+      const nextPhase = payload.state.phase;
+      const nextBoardLen = payload.state.communityCards.length;
+      const nextVersion = payload.state.version;
+      const nextTurnSeat = payload.state.currentTurnSeat;
+      const mySeatIdx = payload.state.mySeatIndex;
+
+      const isNewHand = nextHand > prevHand && nextPhase === 'PREFLOP';
+      const sameHandStep =
+        prev !== null && nextHand === prevHand && nextVersion > prevVersion;
+      const boardExpanded = sameHandStep && nextBoardLen > prevBoardLen;
+
+      if (isNewHand) {
         if (prev?.countdownSeconds) sound.play('countdown_go');
-        sound.play('deal');
-      } else if (payload.state.communityCards.length > prevBoardLen) {
-        sound.play('card_select');
-      } else if (payload.state.version > prevVersion && payload.state.phase !== 'WAITING') {
-        const foldedSomeone = payload.state.seats.some(
-          (s, i) => s.hasFolded && prev?.state.seats[i] && !prev.state.seats[i]!.hasFolded,
-        );
-        if (foldedSomeone) sound.playPass();
-        else if (payload.state.totalPot > (prev?.state.totalPot ?? 0)) sound.play('menu_click');
+        const activeCount = payload.state.seats.filter((s) => s.inHand).length;
+        sound.playPokerDeal(activeCount);
+
+        // Play first-turn alert right after hole cards finish dealing
+        if (nextTurnSeat !== null) {
+          setTimeout(() => {
+            const latest = get().activeHoldemRoom;
+            if (!latest || latest.state.version !== nextVersion) return;
+            if (latest.state.currentTurnSeat === latest.state.mySeatIndex) {
+              sound.play('poker_your_turn');
+            } else if (latest.state.currentTurnSeat !== null) {
+              sound.play('poker_other_turn');
+            }
+          }, 880);
+        }
+      } else if (sameHandStep) {
+        // 1. Always play the exact Poker action sound (Check, Call, Bet, Raise, All-In, Fold)
+        if (payload.state.lastActorAction) {
+          sound.playPokerAction(payload.state.lastActorAction.type);
+        }
+
+        // 2. If Flop / Turn / River just opened, play silky staggered card flip sound right after the closing action
+        if (boardExpanded) {
+          const prevC = prevBoardLen;
+          const nextC = nextBoardLen;
+          setTimeout(() => {
+            sound.playPokerBoardReveal(prevC, nextC);
+          }, 150);
+        }
+
+        // 3. Play clear turn cue (Your Turn bell chime vs Opponent soft turn tick)
+        const turnAdvanced =
+          nextPhase !== 'WAITING' &&
+          nextPhase !== 'SHOWDOWN' &&
+          nextTurnSeat !== null &&
+          (nextTurnSeat !== prevTurnSeat || nextPhase !== prevPhase);
+
+        if (turnAdvanced) {
+          const delayMs =
+            boardExpanded && prevBoardLen === 0 && nextBoardLen >= 3
+              ? 680 // After 3-card Flop finishes flipping
+              : boardExpanded
+                ? 420 // After Turn / River card flips
+                : 170; // Right after previous player's Check/Call/Raise sound
+          setTimeout(() => {
+            const latest = get().activeHoldemRoom;
+            if (!latest || latest.state.version !== nextVersion) return;
+            if (latest.state.currentTurnSeat === mySeatIdx) {
+              sound.play('poker_your_turn');
+            } else if (latest.state.currentTurnSeat !== null) {
+              sound.play('poker_other_turn');
+            }
+          }, delayMs);
+        }
       }
 
       set({ activeHoldemRoom: payload, activeRoom: null });
     });
 
     socket.on('room:event', (ev) => {
-      if (ev.name === 'round_result' || ev.name === 'hand_result') {
+      if (ev.name === 'round_result') {
         sound.playWin();
+        void get().refreshUser();
+      } else if (ev.name === 'hand_result') {
+        setTimeout(() => sound.play('poker_pot_win'), 220);
         void get().refreshUser();
       } else if (ev.name === 'table_reset') {
         sound.play('table_reset');

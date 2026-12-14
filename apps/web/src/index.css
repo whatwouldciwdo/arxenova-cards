@@ -602,9 +602,137 @@
   animation: floatSettlementDelta 1200ms cubic-bezier(0.22, 1, 0.36, 1) forwards;
 }
 
+/* Texas Hold'em Poker Dealing, 3D Board Flip & Turn Spotlight Animations */
+.poker-perspective {
+  perspective: 950px;
+}
+
+@keyframes pokerDealPacket {
+  0% {
+    left: 50%;
+    top: 46%;
+    opacity: 0;
+    transform: translate(-50%, -50%) scale(0.55) rotate(-14deg);
+  }
+  16% {
+    opacity: 1;
+  }
+  84% {
+    opacity: 1;
+    transform: translate(-50%, -50%) scale(0.95) rotate(var(--pkt-rot, 10deg));
+  }
+  100% {
+    left: var(--pkt-ex, 50%);
+    top: var(--pkt-ey, 92%);
+    opacity: 0;
+    transform: translate(-50%, -50%) scale(0.84) rotate(var(--pkt-rot, 10deg));
+  }
+}
+
+.animate-poker-deal-packet {
+  position: absolute;
+  left: 50%;
+  top: 46%;
+  opacity: 0;
+  animation: pokerDealPacket 480ms cubic-bezier(0.22, 0.85, 0.28, 1) both;
+}
+
+@keyframes pokerHoleCardDeal {
+  0% {
+    opacity: 0;
+    transform: translateY(-58px) translateX(-18px) scale(0.72) rotateY(-84deg) rotateZ(-8deg);
+  }
+  65% {
+    opacity: 1;
+    transform: translateY(3px) translateX(0) scale(1.03) rotateY(8deg) rotateZ(0.8deg);
+  }
+  100% {
+    opacity: 1;
+    transform: translateY(0) translateX(0) scale(1) rotateY(0deg) rotateZ(0deg);
+  }
+}
+
+.animate-poker-hole-deal {
+  transform-style: preserve-3d;
+  animation: pokerHoleCardDeal 480ms cubic-bezier(0.2, 0.9, 0.26, 1) backwards;
+}
+
+@keyframes pokerFlopFlip {
+  0% {
+    opacity: 0;
+    transform: translateX(-56px) translateY(-18px) scale(0.78) rotateY(-96deg) rotateZ(-6deg);
+  }
+  58% {
+    opacity: 1;
+    transform: translateX(4px) translateY(-2px) scale(1.04) rotateY(10deg) rotateZ(1deg);
+  }
+  100% {
+    opacity: 1;
+    transform: translateX(0) translateY(0) scale(1) rotateY(0deg) rotateZ(0deg);
+  }
+}
+
+.animate-poker-flop-card {
+  transform-style: preserve-3d;
+  animation: pokerFlopFlip 500ms cubic-bezier(0.2, 0.9, 0.24, 1) backwards;
+}
+
+@keyframes pokerStreetFlip {
+  0% {
+    opacity: 0;
+    transform: translateY(-38px) scale(0.8) rotateY(-102deg) rotateZ(-4deg);
+  }
+  62% {
+    opacity: 1;
+    transform: translateY(2px) scale(1.06) rotateY(10deg) rotateZ(0.5deg);
+  }
+  100% {
+    opacity: 1;
+    transform: translateY(0) scale(1) rotateY(0deg) rotateZ(0deg);
+  }
+}
+
+.animate-poker-street-card {
+  transform-style: preserve-3d;
+  animation: pokerStreetFlip 540ms cubic-bezier(0.18, 0.92, 0.22, 1) backwards;
+}
+
+@keyframes pokerActionPop {
+  0% {
+    opacity: 0;
+    transform: scale(0.72) translateY(5px);
+  }
+  65% {
+    opacity: 1;
+    transform: scale(1.08) translateY(-1px);
+  }
+  100% {
+    opacity: 1;
+    transform: scale(1) translateY(0);
+  }
+}
+
+.animate-poker-action-pop {
+  animation: pokerActionPop 260ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+@keyframes pokerTurnPulse {
+  0%, 100% {
+    box-shadow: 0 0 0 2px rgba(99, 230, 190, 0.55), 0 0 18px rgba(108, 188, 242, 0.35);
+  }
+  50% {
+    box-shadow: 0 0 0 4px rgba(99, 230, 190, 0.85), 0 0 26px rgba(108, 188, 242, 0.55);
+  }
+}
+
+.animate-poker-turn-pulse {
+  animation: pokerTurnPulse 1.5s ease-in-out infinite;
+}
+
 @media (prefers-reduced-motion: reduce) {
   .animate-deal-fly,
-  .animate-deal-deck {
+  .animate-deal-deck,
+  .animate-poker-deal-packet {
     animation: none;
     opacity: 0;
   }
@@ -614,6 +742,11 @@
   .throw-from-left,
   .throw-from-right,
   .animate-hand-deal,
+  .animate-poker-hole-deal,
+  .animate-poker-flop-card,
+  .animate-poker-street-card,
+  .animate-poker-action-pop,
+  .animate-poker-turn-pulse,
   .animate-combo-burst,
   .animate-show-reveal,
   .animate-countdown-pop,

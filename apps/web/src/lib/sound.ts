@@ -1,4 +1,4 @@
-import type { CapsaComboType } from '@arxenova/engine';
+import type { CapsaComboType, HoldemActionType } from '@arxenova/engine';
 
 export type SfxKey =
   | 'deal'
@@ -20,7 +20,20 @@ export type SfxKey =
   | 'menu_click'
   | 'enter_game'
   | 'card_select'
-  | 'win';
+  | 'win'
+  | 'poker_deal'
+  | 'poker_flop'
+  | 'poker_turn_card'
+  | 'poker_river_card'
+  | 'poker_check'
+  | 'poker_call'
+  | 'poker_bet'
+  | 'poker_raise'
+  | 'poker_all_in'
+  | 'poker_fold'
+  | 'poker_your_turn'
+  | 'poker_other_turn'
+  | 'poker_pot_win';
 
 /**
  * Each key either maps to:
@@ -48,6 +61,19 @@ const SFX_FILES: Record<SfxKey, { randomPool?: string[]; candidates?: string[] }
   enter_game: { candidates: ['/sfx/enter-game.mp3'] },
   card_select: { candidates: ['/sfx/card-select.mp3'] },
   win: { candidates: ['/sfx/win.mp3'] },
+  poker_deal: { candidates: [] },
+  poker_flop: { candidates: [] },
+  poker_turn_card: { candidates: [] },
+  poker_river_card: { candidates: [] },
+  poker_check: { candidates: [] },
+  poker_call: { candidates: [] },
+  poker_bet: { candidates: [] },
+  poker_raise: { candidates: [] },
+  poker_all_in: { candidates: [] },
+  poker_fold: { candidates: [] },
+  poker_your_turn: { candidates: [] },
+  poker_other_turn: { candidates: [] },
+  poker_pot_win: { candidates: [] },
 };
 
 class SoundPlayer {
@@ -57,6 +83,16 @@ class SoundPlayer {
   /** URL -> ready HTMLAudioElement | 'missing' | 'loading' */
   private urlCache = new Map<string, HTMLAudioElement | 'missing' | 'loading'>();
   private preloaded = false;
+  private noiseBuffer: AudioBuffer | null = null;
+
+  /**
+   * Unlocks WebAudio on first user gesture so opponent/bot sounds never get blocked by autoplay policies.
+   */
+  unlock(): void {
+    if (!this.enabled || typeof window === 'undefined') return;
+    this.ensurePreloaded();
+    this.ensureContext();
+  }
 
   private ensurePreloaded(): void {
     if (this.preloaded || typeof window === 'undefined') return;
@@ -208,6 +244,76 @@ class SoundPlayer {
     this.play('win');
   }
 
+  playPokerAction(action: HoldemActionType): void {
+    switch (action) {
+      case 'check':
+        this.play('poker_check');
+        break;
+      case 'call':
+        this.play('poker_call');
+        break;
+      case 'bet':
+        this.play('poker_bet');
+        break;
+      case 'raise':
+        this.play('poker_raise');
+        break;
+      case 'all_in':
+        this.play('poker_all_in');
+        break;
+      case 'fold':
+        this.play('poker_fold');
+        break;
+    }
+  }
+
+  /**
+   * Plays realistic staggered card-slide swooshes synced to dealing 2 hole cards to each active seat.
+   */
+  playPokerDeal(seatCount: number): void {
+    if (!this.enabled || typeof window === 'undefined') return;
+    const ctx = this.ensureContext();
+    if (!ctx) return;
+    const totalCards = Math.max(4, Math.min(14, seatCount * 2));
+    for (let i = 0; i < totalCards; i++) {
+      const delay = i * 0.068;
+      this.synthCardFlipSwoosh(ctx, delay, 1650 + (i % 4) * 180, 0.12);
+    }
+  }
+
+  /**
+   * Plays staggered card-flip swooshes for multi-card community reveals (e.g., Flop 3 cards or All-In runout).
+   */
+  playPokerBoardReveal(prevCount: number, nextCount: number): void {
+    if (!this.enabled || typeof window === 'undefined') return;
+    const ctx = this.ensureContext();
+    if (!ctx) return;
+    const added = nextCount - prevCount;
+    if (added <= 0) return;
+
+    if (prevCount === 0 && nextCount === 3) {
+      // Classic Flop: 3 smooth staggered flips (0ms, 150ms, 300ms)
+      this.synthCardFlipSwoosh(ctx, 0, 1750, 0.16);
+      this.synthCardFlipSwoosh(ctx, 0.15, 1920, 0.16);
+      this.synthCardFlipSwoosh(ctx, 0.3, 2100, 0.17);
+      return;
+    }
+
+    if (added === 1 && nextCount === 4) {
+      this.play('poker_turn_card');
+      return;
+    }
+    if (added === 1 && nextCount === 5) {
+      this.play('poker_river_card');
+      return;
+    }
+
+    // All-in runout revealing multiple streets at once
+    for (let i = 0; i < added; i++) {
+      this.synthCardFlipSwoosh(ctx, i * 0.14, 1700 + i * 160, 0.16);
+    }
+  }
+
   /**
    * Plays pre-game countdown sound for 5, 4, 3, 2, 1.
    * Uses `/sfx/countdown.mp3` if present, otherwise a crisp pitched countdown chime
@@ -335,7 +441,206 @@ class SoundPlayer {
       case 'win':
         this.synthArpeggio(ctx, [523.25, 659.25, 783.99, 1046.5], 0.085, 0.32, 'triangle', 0.14);
         break;
+      case 'poker_deal':
+        this.playPokerDeal(6);
+        break;
+      case 'poker_flop':
+        this.synthCardFlipSwoosh(ctx, 0, 1750, 0.16);
+        this.synthCardFlipSwoosh(ctx, 0.15, 1920, 0.16);
+        this.synthCardFlipSwoosh(ctx, 0.3, 2100, 0.17);
+        break;
+      case 'poker_turn_card':
+        this.synthCardFlipSwoosh(ctx, 0, 1950, 0.18);
+        this.synthTone(ctx, 330, 0.05, 0.1, 'triangle', 0.06);
+        break;
+      case 'poker_river_card':
+        this.synthCardFlipSwoosh(ctx, 0, 2150, 0.2);
+        this.synthTone(ctx, 392, 0.04, 0.16, 'triangle', 0.08);
+        this.synthTone(ctx, 523.25, 0.08, 0.18, 'sine', 0.06);
+        break;
+      case 'poker_check':
+        // Authentic poker table double-knock (tok-tok on wood/felt)
+        this.synthWoodKnock(ctx, 0, 175, 0.22);
+        this.synthWoodKnock(ctx, 0.115, 160, 0.19);
+        break;
+      case 'poker_call':
+        // Crisp 2-chip clay clink
+        this.synthChipClink(ctx, 0, 1.0, 0.16);
+        this.synthChipClink(ctx, 0.055, 1.08, 0.14);
+        break;
+      case 'poker_bet':
+        // Confident 3-chip stack drop
+        this.synthChipClink(ctx, 0, 0.96, 0.16);
+        this.synthChipClink(ctx, 0.048, 1.05, 0.15);
+        this.synthChipClink(ctx, 0.095, 1.14, 0.14);
+        break;
+      case 'poker_raise':
+        // Ascending 5-chip splash + bright raise cue so players immediately hear a raise!
+        this.synthChipClink(ctx, 0, 0.94, 0.15);
+        this.synthChipClink(ctx, 0.04, 1.04, 0.16);
+        this.synthChipClink(ctx, 0.08, 1.15, 0.16);
+        this.synthChipClink(ctx, 0.12, 1.26, 0.15);
+        this.synthTone(ctx, 523.25, 0.03, 0.13, 'triangle', 0.08);
+        this.synthTone(ctx, 659.25, 0.095, 0.16, 'triangle', 0.09);
+        break;
+      case 'poker_all_in':
+        // Heavy full-stack push: low felt thump + rapid 7-chip ceramic cascade + tension shimmer
+        this.synthSlap(ctx, 140, 38, 0.26, 0.16);
+        for (let i = 0; i < 7; i++) {
+          this.synthChipClink(ctx, 0.03 + i * 0.036, 0.9 + i * 0.07, 0.15);
+        }
+        this.synthArpeggio(ctx, [440, 554.37, 659.25, 880], 0.045, 0.26, 'triangle', 0.09);
+        break;
+      case 'poker_fold':
+        // Soft card muck slide across felt
+        this.synthFoldSlide(ctx);
+        break;
+      case 'poker_your_turn':
+        // Unmistakable warm two-note bell chime alerting YOU it's your turn!
+        this.synthTone(ctx, 587.33, 0, 0.18, 'sine', 0.16);
+        this.synthTone(ctx, 1174.66, 0.005, 0.11, 'triangle', 0.05);
+        this.synthTone(ctx, 880, 0.105, 0.28, 'sine', 0.18);
+        this.synthTone(ctx, 1760, 0.11, 0.14, 'triangle', 0.05);
+        break;
+      case 'poker_other_turn':
+        // Soft, crisp low-volume table turn tick so you feel opponent turns advancing
+        this.synthTone(ctx, 430, 0, 0.055, 'sine', 0.065);
+        this.synthTone(ctx, 645, 0.015, 0.04, 'triangle', 0.03);
+        break;
+      case 'poker_pot_win':
+        // Chip rake cascade + warm victory arpeggio
+        for (let i = 0; i < 5; i++) {
+          this.synthChipClink(ctx, i * 0.045, 0.95 + i * 0.06, 0.12);
+        }
+        this.synthArpeggio(ctx, [523.25, 659.25, 783.99, 1046.5], 0.075, 0.34, 'triangle', 0.14);
+        break;
     }
+  }
+
+  private getNoiseBuffer(ctx: AudioContext): AudioBuffer {
+    if (this.noiseBuffer && this.noiseBuffer.sampleRate === ctx.sampleRate) {
+      return this.noiseBuffer;
+    }
+    const len = Math.floor(ctx.sampleRate * 0.35);
+    const buffer = ctx.createBuffer(1, len, ctx.sampleRate);
+    const data = buffer.getChannelData(0);
+    for (let i = 0; i < len; i++) {
+      data[i] = Math.random() * 2 - 1;
+    }
+    this.noiseBuffer = buffer;
+    return buffer;
+  }
+
+  private synthCardFlipSwoosh(
+    ctx: AudioContext,
+    delay: number,
+    centerFreq: number,
+    volume: number,
+  ): void {
+    const start = ctx.currentTime + delay;
+    const src = ctx.createBufferSource();
+    src.buffer = this.getNoiseBuffer(ctx);
+
+    const filter = ctx.createBiquadFilter();
+    filter.type = 'bandpass';
+    filter.Q.setValueAtTime(1.8, start);
+    filter.frequency.setValueAtTime(centerFreq * 0.65, start);
+    filter.frequency.exponentialRampToValueAtTime(centerFreq * 1.4, start + 0.045);
+    filter.frequency.exponentialRampToValueAtTime(centerFreq * 0.5, start + 0.11);
+
+    const gain = ctx.createGain();
+    gain.gain.setValueAtTime(0.001, start);
+    gain.gain.linearRampToValueAtTime(volume, start + 0.025);
+    gain.gain.exponentialRampToValueAtTime(0.001, start + 0.115);
+
+    src.connect(filter);
+    filter.connect(gain);
+    gain.connect(ctx.destination);
+    src.start(start);
+    src.stop(start + 0.13);
+
+    // Subtle crisp paper snap as card settles on felt
+    this.synthTone(ctx, 260, delay + 0.04, 0.038, 'triangle', volume * 0.35);
+  }
+
+  private synthWoodKnock(ctx: AudioContext, delay: number, baseFreq: number, volume: number): void {
+    const start = ctx.currentTime + delay;
+    const osc = ctx.createOscillator();
+    const gain = ctx.createGain();
+    osc.type = 'triangle';
+    osc.frequency.setValueAtTime(baseFreq, start);
+    osc.frequency.exponentialRampToValueAtTime(62, start + 0.065);
+    gain.gain.setValueAtTime(volume, start);
+    gain.gain.exponentialRampToValueAtTime(0.001, start + 0.075);
+    osc.connect(gain);
+    gain.connect(ctx.destination);
+    osc.start(start);
+    osc.stop(start + 0.085);
+
+    // Subtle short felt/wood transient
+    const src = ctx.createBufferSource();
+    src.buffer = this.getNoiseBuffer(ctx);
+    const lp = ctx.createBiquadFilter();
+    lp.type = 'lowpass';
+    lp.frequency.setValueAtTime(950, start);
+    const ng = ctx.createGain();
+    ng.gain.setValueAtTime(volume * 0.35, start);
+    ng.gain.exponentialRampToValueAtTime(0.001, start + 0.032);
+    src.connect(lp);
+    lp.connect(ng);
+    ng.connect(ctx.destination);
+    src.start(start);
+    src.stop(start + 0.04);
+  }
+
+  private synthChipClink(
+    ctx: AudioContext,
+    delay: number,
+    pitchMul: number,
+    volume: number,
+  ): void {
+    const start = ctx.currentTime + delay;
+    // Ceramic clay poker chip resonant overtones
+    const partials = [
+      { freq: 2380 * pitchMul, dur: 0.055, vol: volume },
+      { freq: 3620 * pitchMul, dur: 0.042, vol: volume * 0.65 },
+      { freq: 5150 * pitchMul, dur: 0.028, vol: volume * 0.35 },
+    ];
+    for (const p of partials) {
+      const osc = ctx.createOscillator();
+      const g = ctx.createGain();
+      osc.type = 'sine';
+      osc.frequency.setValueAtTime(p.freq, start);
+      osc.frequency.exponentialRampToValueAtTime(p.freq * 0.96, start + p.dur);
+      g.gain.setValueAtTime(p.vol, start);
+      g.gain.exponentialRampToValueAtTime(0.001, start + p.dur);
+      osc.connect(g);
+      g.connect(ctx.destination);
+      osc.start(start);
+      osc.stop(start + p.dur + 0.01);
+    }
+    // Tiny solid click impact
+    this.synthTone(ctx, 420 * pitchMul, delay, 0.025, 'triangle', volume * 0.4);
+  }
+
+  private synthFoldSlide(ctx: AudioContext): void {
+    const start = ctx.currentTime;
+    const src = ctx.createBufferSource();
+    src.buffer = this.getNoiseBuffer(ctx);
+    const bp = ctx.createBiquadFilter();
+    bp.type = 'bandpass';
+    bp.Q.setValueAtTime(1.4, start);
+    bp.frequency.setValueAtTime(1400, start);
+    bp.frequency.exponentialRampToValueAtTime(340, start + 0.16);
+    const g = ctx.createGain();
+    g.gain.setValueAtTime(0.001, start);
+    g.gain.linearRampToValueAtTime(0.14, start + 0.025);
+    g.gain.exponentialRampToValueAtTime(0.001, start + 0.17);
+    src.connect(bp);
+    bp.connect(g);
+    g.connect(ctx.destination);
+    src.start(start);
+    src.stop(start + 0.18);
   }
 
   private synthDealBurst(ctx: AudioContext): void {

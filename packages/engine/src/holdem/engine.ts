@@ -4,6 +4,7 @@ import {
   DEFAULT_HOLDEM_CONFIG,
   EvaluatedHoldemHand,
   HoldemActionType,
+  HoldemActorEvent,
   HoldemClientSeat,
   HoldemClientState,
   HoldemConfig,
@@ -74,6 +75,7 @@ export function createHoldemState(
     currentBet: 0,
     minRaiseIncrement: config.bigBlind,
     pots: [],
+    lastActorAction: null,
     lastResult: null,
     handHistory: [],
   };
@@ -241,6 +243,7 @@ export function startHoldemHand(
     currentBet,
     minRaiseIncrement: prevState.config.bigBlind,
     pots,
+    lastActorAction: null,
     lastResult: null,
     handHistory: prevState.handHistory,
   };
@@ -457,6 +460,17 @@ export function applyHoldemAction(
     }
   }
 
+  const lastActorAction: HoldemActorEvent = {
+    seatIndex: actorIdx,
+    playerId: seat.playerId,
+    displayName: seat.displayName,
+    type:
+      seat.lastAction?.type === 'all_in'
+        ? 'all_in'
+        : action,
+    amount: seat.lastAction?.amount,
+  };
+
   const pots = calculateSidePots(seats);
   const nextBase: HoldemEngineState = {
     ...state,
@@ -465,6 +479,7 @@ export function applyHoldemAction(
     currentBet: nextCurrentBet,
     minRaiseIncrement: nextMinRaise,
     pots,
+    lastActorAction,
   };
 
   // 1. Check if everyone else folded -> immediate fold win!
@@ -850,6 +865,7 @@ export function toHoldemClientState(
     totalPot,
     legalActions,
     turnDeadline,
+    lastActorAction: state.lastActorAction ? { ...state.lastActorAction } : null,
     lastResult: state.lastResult,
     handHistory: state.handHistory,
   };

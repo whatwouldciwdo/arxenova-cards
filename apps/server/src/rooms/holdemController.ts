@@ -1303,6 +1303,8 @@ export class HoldemController {
     nextState: HoldemEngineState,
     handResult?: HoldemHandResult,
   ): Promise<void> {
+    const prevPhase = room.engine?.phase;
+    const prevBoardCount = room.engine?.communityCards.length ?? 0;
     this.clearTurnTimers(room);
     room.engine = nextState;
 
@@ -1364,11 +1366,22 @@ export class HoldemController {
       return;
     }
 
-    this.scheduleNextAction(room);
+    const extraBotDelayMs =
+      nextState.phase === 'PREFLOP' && !nextState.lastActorAction
+        ? 1250 // Let hole-card dealing animation & sound complete before first bot acts
+        : nextState.communityCards.length > prevBoardCount
+          ? nextState.communityCards.length === 3 && prevBoardCount === 0
+            ? 1050 // Let 3-card Flop 3D flip animation complete cleanly before bot acts
+            : 750 // Let Turn / River card flip complete cleanly
+          : prevPhase === 'WAITING'
+            ? 900
+            : 0;
+
+    this.scheduleNextAction(room, extraBotDelayMs);
     this.broadcastRoomState(room);
   }
 
-  private scheduleNextAction(room: HoldemRoom): void {
+  private scheduleNextAction(room: HoldemRoom, extraBotDelayMs = 0): void {
     this.clearTurnTimers(room);
     const engine = room.engine;
     if (!engine || engine.phase === 'WAITING' || engine.phase === 'SHOWDOWN') return;
@@ -1385,12 +1398,12 @@ export class HoldemController {
         const action: HoldemActionType = legal?.canCheck ? 'check' : 'fold';
         const res = applyHoldemAction(room.engine, activeSeat.playerId, action);
         if (res.ok) void this.afterEngineStep(room, res.state, res.handResult);
-      }, 650);
+      }, 650 + extraBotDelayMs);
       return;
     }
 
     if (activeSeat.isBot) {
-      const delayMs = 850 + crypto.randomInt(0, 1050);
+      const delayMs = extraBotDelayMs + 850 + crypto.randomInt(0, 950);
       room.botTimer = setTimeout(() => {
         if (!room.engine || room.engine.currentTurnSeat !== activeSeat.seatIndex) return;
         const seatNow = room.engine.seats[room.engine.currentTurnSeat];
@@ -1487,6 +1500,7 @@ export class HoldemController {
         currentBet: 0,
         minRaiseIncrement: room.config.bigBlind,
         pots: [],
+        lastActorAction: null,
         lastResult: null,
         handHistory: [],
       } satisfies HoldemEngineState);
