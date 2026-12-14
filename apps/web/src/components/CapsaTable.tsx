@@ -1133,7 +1133,7 @@ export function CapsaTable() {
       {/* MAIN SCULPTED OVAL TABLE STAGE — Wide & Spacious on Mobile Landscape and Desktop */}
       <main
         className={`flex-1 min-h-0 relative flex items-center justify-center safe-area-x ${
-          compact ? 'pt-5 pb-1 px-5' : 'pt-10 pb-2 px-8 sm:px-14'
+          compact ? 'pt-5 pb-3.5 px-5' : 'pt-10 pb-6 px-8 sm:px-14'
         }`}
       >
         {/* Sculpted Oval Outer Rail */}
@@ -1416,28 +1416,6 @@ export function CapsaTable() {
                 </p>
               </div>
             )}
-
-            {/* Persistent bottom-edge PASS indicator for myself (stays until table clears!) */}
-            {isMyPassed && (
-              <div
-                className={`pointer-events-none absolute left-1/2 -translate-x-1/2 z-20 animate-show-reveal ${
-                  compact ? 'bottom-1.5' : 'bottom-3'
-                }`}
-              >
-                <span
-                  className={`inline-flex items-center gap-1.5 rounded-full bg-gradient-to-r from-[#f3709c] to-[#d4447c] border border-[#ffd2df]/75 text-white font-black tracking-wider shadow-[0_4px_14px_rgba(212,68,124,0.55)] whitespace-nowrap ${
-                    compact ? 'px-3 py-0.5 text-[10px]' : 'px-4 py-1 text-xs'
-                  }`}
-                >
-                  <span>PASS</span>
-                  {!compact && (
-                    <span className="font-semibold text-[10px] text-white/90 tracking-normal">
-                      • {lang === 'id' ? 'Menunggu meja kosong' : 'Waiting for clear table'}
-                    </span>
-                  )}
-                </span>
-              </div>
-            )}
           </div>
 
           {/* Flying Winner Chips & Floating Settlement Overlay */}
@@ -1558,6 +1536,105 @@ export function CapsaTable() {
             )}
           </div>
 
+          {/* MY PROFILE + TURN GAUGE PERCHED ON BOTTOM CENTER OF THE OVAL RAIL */}
+          {!isWaitingSpectator && (
+            <div
+              className={`absolute left-1/2 -translate-x-1/2 z-30 flex items-center gap-1.5 ${
+                compact ? '-bottom-3.5' : '-bottom-6'
+              }`}
+            >
+              <div
+                className={`flex items-center rounded-full backdrop-blur-md shadow-xl transition-all ${
+                  compact ? 'gap-1.5 pl-1 pr-2.5 py-0.5' : 'gap-2.5 pl-1.5 pr-4 py-1'
+                } ${
+                  isMyTurn
+                    ? 'bg-[#20334a]/92 border-2 border-[#63e6be] ring-2 ring-[#63e6be]/40 shadow-[0_0_20px_rgba(99,230,190,0.4)]'
+                    : isMyPassed
+                      ? 'bg-[#312438]/90 border border-[#ff87a6]/75'
+                      : 'bg-[#242e42]/90 border border-white/20'
+                }`}
+              >
+                <button
+                  type="button"
+                  onClick={() => setShowMyProfile(true)}
+                  title={lang === 'id' ? 'Lihat Profil Saya' : 'View My Profile'}
+                  className="relative shrink-0 rounded-full hover:ring-2 hover:ring-[#74c0fc]/75 transition-all"
+                >
+                  {isMyTurn && state.turnDeadline ? (
+                    <TurnGauge
+                      deadline={state.turnDeadline}
+                      totalMs={state.config.turnTimeoutMs}
+                      variant="ring"
+                      size={compact ? 32 : 44}
+                    />
+                  ) : (
+                    <div
+                      className={`rounded-full bg-[#2a354b] border-2 flex items-center justify-center font-extrabold text-[#dbe6ff] shadow-md ${
+                        compact ? 'w-8 h-8 text-[10px]' : 'w-11 h-11 text-xs'
+                      } ${isMyPassed ? 'border-[#ff87a6]/80 opacity-85' : 'border-white/30'}`}
+                    >
+                      {mySeat?.avatar ?? user.avatar}
+                    </div>
+                  )}
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => setShowMyProfile(true)}
+                  className={`text-left leading-tight min-w-0 ${compact ? 'text-[10px]' : 'text-xs'}`}
+                >
+                  <p className="font-extrabold text-[#f1f5ff] flex items-center gap-1.5">
+                    <span className="truncate max-w-[90px] sm:max-w-[140px]">
+                      {mySeat?.displayName ?? user.displayName}
+                    </span>
+                    {isMyTurn && (
+                      <span className="px-1.5 py-0.5 rounded-full bg-gradient-to-r from-[#63e6be] to-[#50b8f7] text-[#0d1f33] text-[8px] font-black tracking-wider uppercase animate-pulse shrink-0">
+                        {lang === 'id' ? 'Giliranmu' : 'Your Turn'}
+                      </span>
+                    )}
+                    {isMyPassed && (
+                      <span className="px-1.5 py-0.5 rounded-full bg-gradient-to-r from-[#f3709c] to-[#d4447c] border border-[#ffd2df]/70 text-white text-[8px] font-black tracking-wider shrink-0">
+                        PASS
+                      </span>
+                    )}
+                  </p>
+                  <p className="text-[#74c0fc] font-bold tabular-nums flex items-center gap-1.5">
+                    <span>{formatShortChips(mySeat?.chips ?? user.chips)}</span>
+                    {!compact && isMyPassed && (
+                      <span className="text-[9px] font-semibold text-[#ffb8cb]">
+                        • {lang === 'id' ? 'Menunggu meja kosong' : 'Waiting for clear table'}
+                      </span>
+                    )}
+                  </p>
+                </button>
+
+                {myShowOff && (
+                  <button
+                    type="button"
+                    onClick={() => toggleSeatShowOff(mySeatIdx)}
+                    className="px-1.5 py-0.5 rounded-full bg-[#ffe399]/20 hover:bg-[#ffe399]/35 border border-[#ffe399] text-[#ffe399] text-[9px] font-black shrink-0"
+                  >
+                    ×2
+                  </button>
+                )}
+              </div>
+
+              {/* Compact Inline Show Off Mini-Cards right beside centered profile */}
+              {myShowOff && isMyShowOffExpanded && (
+                <div className="flex items-center gap-0.5 glass-panel rounded-xl px-1.5 py-1 animate-show-reveal">
+                  {myShowOff.cards.map((cid) => (
+                    <MiniCardPill
+                      key={cid}
+                      cardId={cid}
+                      cardStyle={cardStyle}
+                      fourColor={fourColorDeck}
+                    />
+                  ))}
+                </div>
+              )}
+            </div>
+          )}
+
           {/* Bottom Seated Player indicator when viewing table in WAITING spectator status */}
           {seatBottomSpectated && (
             <div
@@ -1598,7 +1675,7 @@ export function CapsaTable() {
           compact ? 'pb-1.5 pt-1' : 'px-4 pb-3 pt-2'
         }`}
       >
-        {/* Bottom-Left: Chat Floating Button + My Avatar & Gradient Timer Orb */}
+        {/* Bottom-Left: Chat Floating Button (+ own mini profile pill only when waiting spectator) */}
         <div className="flex items-end gap-2 shrink-0">
           <button
             type="button"
@@ -1628,73 +1705,25 @@ export function CapsaTable() {
             )}
           </button>
 
-          {/* My Profile + Gradient Timer Orb (clickable to view own profile; shows persistent PASS pill) */}
-          <div className="flex items-center gap-1.5">
+          {isWaitingSpectator && (
             <button
               type="button"
               onClick={() => setShowMyProfile(true)}
               title={lang === 'id' ? 'Lihat Profil Saya' : 'View My Profile'}
               className="relative shrink-0 rounded-full hover:ring-2 hover:ring-[#74c0fc]/75 transition-all"
             >
-              {isMyTurn && state.turnDeadline ? (
-                <TurnGauge
-                  deadline={state.turnDeadline}
-                  totalMs={state.config.turnTimeoutMs}
-                  variant="ring"
-                  size={compact ? 38 : 48}
-                />
-              ) : (
-                <div
-                  className={`rounded-full bg-[#2a354b] border-2 flex items-center justify-center font-extrabold text-[#dbe6ff] shadow-md ${
-                    compact ? 'w-9 h-9 text-[11px]' : 'w-11 h-11 text-xs'
-                  } ${isMyPassed ? 'border-[#ff87a6]/80 opacity-85' : 'border-white/25'}`}
-                >
-                  {mySeat?.avatar ?? user.avatar}
-                </div>
-              )}
-              {isWaitingSpectator ? (
-                <span className="absolute -bottom-1.5 left-1/2 -translate-x-1/2 px-1.5 py-0.5 rounded-full bg-[#f59f00] text-[#1d1404] text-[7px] font-black tracking-wider shadow whitespace-nowrap">
-                  WAIT
-                </span>
-              ) : isMyPassed ? (
-                <span className="absolute -bottom-1.5 left-1/2 -translate-x-1/2 px-2 py-0.5 rounded-full bg-gradient-to-r from-[#f3709c] to-[#d4447c] border border-[#ffd2df]/70 text-white text-[8px] font-black tracking-wider shadow whitespace-nowrap">
-                  PASS
-                </span>
-              ) : null}
+              <div
+                className={`rounded-full bg-[#2a354b] border-2 border-white/25 flex items-center justify-center font-extrabold text-[#dbe6ff] shadow-md ${
+                  compact ? 'w-9 h-9 text-[11px]' : 'w-11 h-11 text-xs'
+                }`}
+              >
+                {user.avatar}
+              </div>
+              <span className="absolute -bottom-1.5 left-1/2 -translate-x-1/2 px-1.5 py-0.5 rounded-full bg-[#f59f00] text-[#1d1404] text-[7px] font-black tracking-wider shadow whitespace-nowrap">
+                WAIT
+              </span>
             </button>
-
-            <div className={`relative leading-tight ${compact ? 'text-[10px]' : 'text-xs'}`}>
-              <p className="font-extrabold text-[#f1f5ff] flex items-center gap-1">
-                <span className="truncate max-w-[78px] sm:max-w-[120px]">
-                  {mySeat?.displayName ?? user.displayName}
-                </span>
-                {myShowOff && (
-                  <button
-                    type="button"
-                    onClick={() => toggleSeatShowOff(mySeatIdx)}
-                    className="px-1.5 py-0.5 rounded-full bg-[#ffe399]/20 border border-[#ffe399] text-[#ffe399] text-[9px] font-black"
-                  >
-                    ×2
-                  </button>
-                )}
-              </p>
-              <p className="text-[#74c0fc] font-bold tabular-nums">
-                {formatShortChips(mySeat?.chips ?? user.chips)}
-              </p>
-              {myShowOff && isMyShowOffExpanded && (
-                <div className="absolute bottom-full left-0 mb-1.5 z-30 flex items-center gap-0.5 glass-panel rounded-xl px-1.5 py-1 animate-show-reveal">
-                  {myShowOff.cards.map((cid) => (
-                    <MiniCardPill
-                      key={cid}
-                      cardId={cid}
-                      cardStyle={cardStyle}
-                      fourColor={fourColorDeck}
-                    />
-                  ))}
-                </div>
-              )}
-            </div>
-          </div>
+          )}
         </div>
 
         {/* Center-Bottom + Right: WAITING Spectator Banner OR 13-Card Hand + Action Cluster */}
@@ -1744,7 +1773,7 @@ export function CapsaTable() {
           {selected.length > 0 && state.phase === 'PLAYING' && (
             <div
               className={`absolute left-1/2 -translate-x-1/2 z-30 flex items-center gap-1.5 whitespace-nowrap ${
-                compact ? '-top-3.5' : '-top-5'
+                compact ? 'top-0' : '-top-1'
               }`}
             >
               <button

@@ -34,6 +34,8 @@ export type SfxKey =
   | 'poker_your_turn'
   | 'poker_other_turn'
   | 'poker_pot_win'
+  | 'capsa_your_turn'
+  | 'capsa_other_turn'
   | 'turn_timer_tick';
 
 /**
@@ -75,6 +77,8 @@ const SFX_FILES: Record<SfxKey, { randomPool?: string[]; candidates?: string[] }
   poker_your_turn: { candidates: [] },
   poker_other_turn: { candidates: [] },
   poker_pot_win: { candidates: [] },
+  capsa_your_turn: { candidates: ['/sfx/your-turn.mp3'] },
+  capsa_other_turn: { candidates: ['/sfx/player-turn.mp3'] },
   turn_timer_tick: { candidates: ['/sfx/timer-tick.mp3'] },
 };
 
@@ -593,6 +597,18 @@ class SoundPlayer {
           this.synthChipClink(ctx, i * 0.045, 0.95 + i * 0.06, 0.12);
         }
         this.synthArpeggio(ctx, [523.25, 659.25, 783.99, 1046.5], 0.075, 0.34, 'triangle', 0.14);
+        break;
+      case 'capsa_your_turn':
+        // Clear, bright two-note crystal chime alerting YOU it's your turn to act in Capsa!
+        this.synthTone(ctx, 659.25, 0, 0.16, 'sine', 0.18); // E5
+        this.synthTone(ctx, 1318.51, 0.006, 0.1, 'triangle', 0.06); // E6 shimmer
+        this.synthTone(ctx, 987.77, 0.1, 0.28, 'sine', 0.2); // B5
+        this.synthTone(ctx, 1975.53, 0.106, 0.15, 'triangle', 0.065); // B6 sparkle
+        break;
+      case 'capsa_other_turn':
+        // Gentle, subtle table turn tick when another player's turn starts
+        this.synthTone(ctx, 440, 0, 0.055, 'sine', 0.06);
+        this.synthTone(ctx, 660, 0.015, 0.038, 'triangle', 0.028);
         break;
       case 'turn_timer_tick':
         this.playTurnTimerTick(8, true);

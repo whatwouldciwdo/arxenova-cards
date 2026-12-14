@@ -1,5 +1,6 @@
 import { create } from 'zustand';
 import { io, Socket } from 'socket.io-client';
+import { findLegalPlays } from '@arxenova/engine';
 import type {
   BotDifficulty,
   CapsaClientState,
@@ -310,26 +311,65 @@ export const useAppStore = create<AppState>((set, get) => ({
       const prevRoom = get().activeRoom;
       const prevVersion = prevRoom?.state.version ?? -1;
       const prevRound = prevRoom?.state.roundNumber ?? 0;
+      const prevPhase = prevRoom?.state.phase;
+      const prevTurnSeat = prevRoom?.state.currentTurnSeat ?? null;
       const prevPlayKey = prevRoom?.state.tablePlay
         ? `${prevRoom.state.tablePlay.seatIndex}:${prevRoom.state.tablePlay.combo.cards.join(',')}`
         : null;
 
+      const nextVersion = payload.state.version;
+      const nextPhase = payload.state.phase;
+      const nextTurnSeat = payload.state.currentTurnSeat;
+      const mySeatIdx = payload.state.mySeatIndex;
+      const isSpectator = Boolean(payload.isWaiting || mySeatIdx === null);
       const nextPlayKey = payload.state.tablePlay
         ? `${payload.state.tablePlay.seatIndex}:${payload.state.tablePlay.combo.cards.join(',')}`
         : null;
 
       const isNewRound =
         payload.state.roundNumber > prevRound &&
-        (payload.state.phase === 'PRE_PLAY_SHOW' || payload.state.phase === 'PLAYING');
+        (nextPhase === 'PRE_PLAY_SHOW' || nextPhase === 'PLAYING');
 
       // Detect if any seat (human or bot) just passed
       const someoneJustPassed =
         prevRoom &&
-        payload.state.version > prevVersion &&
+        nextVersion > prevVersion &&
         payload.state.seats.some((seat, idx) => {
           const prevSeat = prevRoom.state.seats[idx];
           return prevSeat && !prevSeat.hasPassed && seat.hasPassed;
         });
+
+      const playedNewCombo =
+        !isNewRound &&
+        nextVersion > prevVersion &&
+        Boolean(payload.state.tablePlay) &&
+        nextPlayKey !== prevPlayKey;
+
+      const scheduleCapsaTurnCue = (delayMs: number) => {
+        setTimeout(() => {
+          const latest = get().activeRoom;
+          if (!latest || latest.state.version !== nextVersion || latest.state.phase !== 'PLAYING') {
+            return;
+          }
+          const latestSpectator = Boolean(latest.isWaiting || latest.state.mySeatIndex === null);
+          const isMine =
+            !latestSpectator && latest.state.currentTurnSeat === latest.state.mySeatIndex;
+
+          if (isMine) {
+            // Avoid a false-alarm "Your Turn!" chime if zero legal plays will immediately auto-pass
+            const canAct =
+              latest.state.tablePlay === null ||
+              findLegalPlays(
+                latest.state.myHand,
+                latest.state.tablePlay.combo,
+                latest.state.mustInclude3D,
+              ).length > 0;
+            sound.play(canAct ? 'capsa_your_turn' : 'capsa_other_turn');
+          } else {
+            sound.play('capsa_other_turn');
+          }
+        }, delayMs);
+      };
 
       if (isNewRound) {
         if (prevRoom?.countdownSeconds) {
@@ -337,15 +377,37 @@ export const useAppStore = create<AppState>((set, get) => ({
         }
         sound.play('deal');
         set({ shownCategoriesThisRound: [], shownCardsEvent: null });
-      } else if (
-        payload.state.version > prevVersion &&
-        payload.state.tablePlay &&
-        nextPlayKey !== prevPlayKey
-      ) {
+
+        if (nextPhase === 'PLAYING') {
+          scheduleCapsaTurnCue(900);
+        }
+      } else if (playedNewCombo && payload.state.tablePlay) {
         sound.playCombo(payload.state.tablePlay.combo.type);
       } else if (someoneJustPassed) {
         sound.playPass();
       }
+
+      // Play clear turn cue whenever Capsa transitions into PLAYING or advances turns
+      if (!isNewRound && nextPhase === 'PLAYING') {
+        const enteredPlayingFromShow = prevPhase === 'PRE_PLAY_SHOW';
+        const sameRoundStep =
+          prevRoom !== null &&
+          payload.state.roundNumber === prevRound &&
+          nextVersion > prevVersion;
+        const tableCleared =
+          prevRoom !== null && prevRoom.state.tablePlay !== null && payload.state.tablePlay === null;
+        const turnAdvanced =
+          sameRoundStep && (nextTurnSeat !== prevTurnSeat || tableCleared);
+
+        if (enteredPlayingFromShow) {
+          scheduleCapsaTurnCue(150);
+        } else if (turnAdvanced) {
+          scheduleCapsaTurnCue(playedNewCombo ? 260 : someoneJustPassed ? 180 : 140);
+        }
+      }
+
+      // Suppress unused warning when isSpectator is only needed for readability
+      void isSpectator;
 
       set({ activeRoom: payload, activeHoldemRoom: null });
     });
