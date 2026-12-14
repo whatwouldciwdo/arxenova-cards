@@ -833,6 +833,74 @@
     inset 0 1px 2px rgba(255, 250, 232, 0.5);
 }
 
+/* Capsa Round Result Animated Leaderboard */
+@keyframes resultModalIn {
+  0% {
+    opacity: 0;
+    transform: translateY(18px) scale(0.94);
+  }
+  68% {
+    opacity: 1;
+    transform: translateY(-2px) scale(1.012);
+  }
+  100% {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+.animate-result-modal-in {
+  animation: resultModalIn 360ms cubic-bezier(0.2, 0.9, 0.25, 1) both;
+}
+
+@keyframes resultRowIn {
+  0% {
+    opacity: 0;
+    transform: translateX(-18px) scale(0.97);
+  }
+  70% {
+    opacity: 1;
+    transform: translateX(2px) scale(1.008);
+  }
+  100% {
+    opacity: 1;
+    transform: translateX(0) scale(1);
+  }
+}
+
+.animate-result-row-in {
+  animation: resultRowIn 380ms cubic-bezier(0.2, 0.9, 0.25, 1) both;
+}
+
+@keyframes scoreLandPop {
+  0% {
+    transform: scale(1);
+  }
+  42% {
+    transform: scale(1.16);
+  }
+  100% {
+    transform: scale(1);
+  }
+}
+
+.animate-score-land {
+  animation: scoreLandPop 320ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+@keyframes winnerSheenSweep {
+  0% {
+    transform: translateX(-120%) skewX(-18deg);
+  }
+  100% {
+    transform: translateX(220%) skewX(-18deg);
+  }
+}
+
+.animate-winner-sheen {
+  animation: winnerSheenSweep 1.35s ease-out 260ms 1 both;
+}
+
 @media (prefers-reduced-motion: reduce) {
   .animate-deal-fly,
   .animate-deal-deck,
@@ -857,7 +925,11 @@
   .animate-rotate-phone,
   .animate-toast-in,
   .animate-chip-fly,
-  .animate-float-delta {
+  .animate-float-delta,
+  .animate-result-modal-in,
+  .animate-result-row-in,
+  .animate-score-land,
+  .animate-winner-sheen {
     animation: none;
     opacity: 1;
   }

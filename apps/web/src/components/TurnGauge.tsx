@@ -46,6 +46,7 @@ export function TurnGauge({
   const progress = Math.max(0, Math.min(1, remainingMs / Math.max(1000, totalMs)));
   const secondsLeft = Math.ceil(remainingMs / 1000);
   const isDanger = remainingMs <= 5000;
+  const isWarning = !isDanger && remainingMs <= 10000;
 
   if (variant === 'bar') {
     return (
@@ -61,7 +62,9 @@ export function TurnGauge({
             className={`h-full rounded-full transition-colors duration-200 ${
               isDanger
                 ? 'bg-gradient-to-r from-[#ff6b8b] to-[#f03e3e] animate-pulse'
-                : 'bg-gradient-to-r from-[#63e6be] via-[#50b8f7] to-[#b197fc]'
+                : isWarning
+                  ? 'bg-gradient-to-r from-[#ffe066] to-[#ff922b]'
+                  : 'bg-gradient-to-r from-[#63e6be] via-[#50b8f7] to-[#b197fc]'
             }`}
             style={{ width: `${progress * 100}%` }}
           />
@@ -90,6 +93,11 @@ export function TurnGauge({
               <>
                 <stop offset="0%" stopColor="#ff87a6" />
                 <stop offset="100%" stopColor="#f03e3e" />
+              </>
+            ) : isWarning ? (
+              <>
+                <stop offset="0%" stopColor="#ffe066" />
+                <stop offset="100%" stopColor="#ff922b" />
               </>
             ) : (
               <>
@@ -123,7 +131,7 @@ export function TurnGauge({
       <span
         className={`absolute font-black tabular-nums ${
           size < 34 ? 'text-[10px]' : 'text-xs'
-        } ${isDanger ? 'text-[#ffa8b8]' : 'text-[#f1f5ff]'}`}
+        } ${isDanger ? 'text-[#ffa8b8]' : isWarning ? 'text-[#ffe699]' : 'text-[#f1f5ff]'}`}
       >
         {secondsLeft}
       </span>

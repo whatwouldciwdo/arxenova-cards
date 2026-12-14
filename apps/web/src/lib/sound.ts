@@ -33,7 +33,8 @@ export type SfxKey =
   | 'poker_fold'
   | 'poker_your_turn'
   | 'poker_other_turn'
-  | 'poker_pot_win';
+  | 'poker_pot_win'
+  | 'turn_timer_tick';
 
 /**
  * Each key either maps to:
@@ -74,6 +75,7 @@ const SFX_FILES: Record<SfxKey, { randomPool?: string[]; candidates?: string[] }
   poker_your_turn: { candidates: [] },
   poker_other_turn: { candidates: [] },
   poker_pot_win: { candidates: [] },
+  turn_timer_tick: { candidates: ['/sfx/timer-tick.mp3'] },
 };
 
 class SoundPlayer {
@@ -343,6 +345,84 @@ class SoundPlayer {
     this.synthTone(ctx, freq * 2, 0.015, 0.08, 'sine', 0.06);
   }
 
+  /**
+   * Plays a crisp per-second timer warning tick when a player's turn has <= 10 seconds remaining.
+   * Escalates subtly at <= 5s and becomes an urgent double-tick in the final 3 seconds.
+   */
+  playTurnTimerTick(secondsLeft: number, isMyTurn: boolean): void {
+    if (!this.enabled || typeof window === 'undefined') return;
+    const ctx = this.ensureContext();
+    if (!ctx) return;
+
+    const clamped = Math.max(1, Math.min(10, Math.round(secondsLeft)));
+    const gainScale = isMyTurn ? 1.0 : 0.45;
+
+    if (clamped <= 3) {
+      // Final 3 seconds: urgent double-tick with rising pitch
+      const urgentFreq = clamped === 3 ? 1046.5 : clamped === 2 ? 1174.66 : 1318.51;
+      this.synthTone(ctx, urgentFreq, 0, 0.065, 'triangle', 0.16 * gainScale);
+      this.synthTone(ctx, urgentFreq * 1.5, 0.006, 0.035, 'sine', 0.07 * gainScale);
+      this.synthTone(ctx, urgentFreq * 1.06, 0.125, 0.06, 'triangle', 0.12 * gainScale);
+      return;
+    }
+
+    if (clamped <= 5) {
+      // 5..4 seconds: heightened crisp clock tick + metallic ping
+      const freq = clamped === 5 ? 880 : 932.33;
+      this.synthTone(ctx, freq, 0, 0.075, 'triangle', 0.135 * gainScale);
+      this.synthTone(ctx, freq * 2, 0.008, 0.035, 'sine', 0.05 * gainScale);
+      return;
+    }
+
+    // 10..6 seconds: clean alternating mechanical clock "tik-tok"
+    const isEven = clamped % 2 === 0;
+    const baseFreq = isEven ? 784 : 698.46;
+    this.synthTone(ctx, baseFreq, 0, 0.055, 'triangle', 0.1 * gainScale);
+    this.synthTone(ctx, baseFreq * 1.5, 0.005, 0.025, 'sine', 0.035 * gainScale);
+  }
+
+  /**
+   * Plays a crisp rolling score tick during animated 0 -> target chip counting.
+   * `direction === 'up'` produces bright ascending chip/coin clinks;
+   * `direction === 'down'` produces soft descending deduction ticks.
+   */
+  playScoreTick(direction: 'up' | 'down', progress: number): void {
+    if (!this.enabled || typeof window === 'undefined') return;
+    const ctx = this.ensureContext();
+    if (!ctx) return;
+
+    const p = Math.max(0, Math.min(1, progress));
+    if (direction === 'up') {
+      // Ascending bright coin/chip tally
+      const baseFreq = 620 + p * 520;
+      this.synthTone(ctx, baseFreq, 0, 0.042, 'triangle', 0.085);
+      this.synthTone(ctx, baseFreq * 2, 0.005, 0.028, 'sine', 0.04);
+      this.synthChipClink(ctx, 0, 0.92 + p * 0.32, 0.045);
+    } else {
+      // Descending soft chip deduction tick
+      const baseFreq = 460 - p * 190;
+      this.synthTone(ctx, baseFreq, 0, 0.048, 'triangle', 0.075);
+      this.synthTone(ctx, baseFreq * 0.75, 0.01, 0.035, 'sine', 0.04);
+    }
+  }
+
+  /**
+   * Plays a clean landing accent when an animated score counter finishes rolling.
+   */
+  playScoreFinish(direction: 'up' | 'down'): void {
+    if (!this.enabled || typeof window === 'undefined') return;
+    const ctx = this.ensureContext();
+    if (!ctx) return;
+
+    if (direction === 'up') {
+      this.synthChipClink(ctx, 0, 1.18, 0.1);
+      this.synthArpeggio(ctx, [783.99, 1046.5, 1318.51], 0.045, 0.22, 'sine', 0.11);
+    } else {
+      this.synthTone(ctx, 261.63, 0, 0.11, 'triangle', 0.09);
+      this.synthTone(ctx, 196.0, 0.06, 0.16, 'sine', 0.09);
+    }
+  }
+
   private playSynth(key: SfxKey): void {
     const ctx = this.ensureContext();
     if (!ctx) return;
@@ -513,6 +593,9 @@ class SoundPlayer {
           this.synthChipClink(ctx, i * 0.045, 0.95 + i * 0.06, 0.12);
         }
         this.synthArpeggio(ctx, [523.25, 659.25, 783.99, 1046.5], 0.075, 0.34, 'triangle', 0.14);
+        break;
+      case 'turn_timer_tick':
+        this.playTurnTimerTick(8, true);
         break;
     }
   }

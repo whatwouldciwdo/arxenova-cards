@@ -16,8 +16,10 @@ import {
 import { api } from '../lib/api';
 import { copy } from '../lib/i18n';
 import { buildRoomInviteUrl, copyTextToClipboard } from '../lib/roomLink';
+import { sound } from '../lib/sound';
 import { useViewportMode } from '../lib/useViewportMode';
 import { useAppStore } from '../store/useAppStore';
+import { CapsaRoundResultModal } from './CapsaRoundResultModal';
 import { CapsaTutorialModal } from './CapsaTutorialModal';
 import { InvitePlayerModal } from './InvitePlayerModal';
 import { PlayingCard } from './PlayingCard';
@@ -252,6 +254,41 @@ export function CapsaTable() {
       setIsDealing(false);
     }
   }, [state?.tablePlay, isDealing]);
+
+  // Turn countdown warning tick SFX whenever an active player's turn drops to <= 10 seconds
+  useEffect(() => {
+    if (!state || !soundEnabled) return;
+    const countingDownNow = Boolean(activeRoom?.countdownSeconds && activeRoom.countdownSeconds > 0);
+    if (state.phase !== 'PLAYING' || countingDownNow || !state.turnDeadline) return;
+
+    const deadline = state.turnDeadline;
+    const waiting = Boolean(activeRoom?.isWaiting || state.mySeatIndex === null);
+    const myTurnNow = !waiting && state.currentTurnSeat === state.mySeatIndex;
+    let lastTickedSec = -1;
+
+    const checkTick = () => {
+      const remainingMs = deadline - Date.now();
+      if (remainingMs <= 0) return;
+      const sec = Math.ceil(remainingMs / 1000);
+      if (sec <= 10 && sec >= 1 && sec !== lastTickedSec) {
+        lastTickedSec = sec;
+        sound.playTurnTimerTick(sec, myTurnNow);
+      }
+    };
+
+    checkTick();
+    const interval = setInterval(checkTick, 100);
+    return () => clearInterval(interval);
+  }, [
+    state?.phase,
+    state?.turnDeadline,
+    state?.currentTurnSeat,
+    state?.mySeatIndex,
+    state?.version,
+    activeRoom?.isWaiting,
+    activeRoom?.countdownSeconds,
+    soundEnabled,
+  ]);
 
   useEffect(() => {
     if (state?.myPendingShowDecision && state.myShowableOptions.length > 0) {
@@ -930,7 +967,7 @@ export function CapsaTable() {
               className="w-full min-h-[34px] px-3 rounded-xl bg-white/10 hover:bg-white/15 text-xs font-semibold flex items-center justify-between"
             >
               <span>{lang === 'id' ? 'Pintasan Keyboard' : 'Keyboard Shortcuts'}</span>
-              <span className="px-1.5 py-0.2 rounded bg-white/15 font-mono text-[10px] font-bold">
+              <span className="px-1.5 py-0.5 rounded bg-white/15 font-mono text-[10px] font-bold">
                 ?
               </span>
             </button>
@@ -2148,115 +2185,19 @@ export function CapsaTable() {
 
       {/* ROUND RESULT MODAL (opens after flying chips animation finishes) */}
       {state.phase === 'ROUND_END' && state.lastResult && showRoundModal && !isCountingDown && (
-        <div
-          role="dialog"
-          aria-modal="true"
-          aria-labelledby="round-result-title"
-          className="fixed inset-0 z-50 bg-black/65 backdrop-blur-sm flex items-center justify-center p-3"
-        >
-          <div
-            className={`glass-panel rounded-3xl max-w-lg w-full max-h-[92dvh] overflow-y-auto ${
-              compact ? 'p-4 space-y-3' : 'p-6 space-y-5'
-            }`}
-          >
-            <div className="text-center space-y-0.5">
-              <p className="text-[11px] font-bold uppercase tracking-widest text-[#74c0fc]">
-                Ronde {state.lastResult.roundNumber} Selesai
-              </p>
-              <h2
-                id="round-result-title"
-                className={`font-black text-white ${compact ? 'text-lg' : 'text-2xl'}`}
-              >
-                {state.lastResult.winnerName} {lang === 'id' ? 'Menang!' : 'Wins!'}
-              </h2>
-              {lastXpGain && Date.now() - lastXpGain.ts < 30_000 && !isWaitingSpectator && (
-                <p className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-[#6cbcf2]/20 border border-[#6cbcf2]/50 text-[#a5d8ff] text-[11px] font-black">
-                  <span>+{lastXpGain.delta} EXP</span>
-                  {lastXpGain.leveledUp && (
-                    <span className="text-[#ffe6a3]">• LEVEL UP Lv.{lastXpGain.level}!</span>
-                  )}
-                </p>
-              )}
-              {state.lastResult.instantWinType && (
-                <p className="text-xs font-bold text-[#63e6be]">
-                  Menang Instan:{' '}
-                  {state.lastResult.instantWinType === 'DRAGON'
-                    ? 'Naga / Dragon (13 Kartu Berurutan)'
-                    : state.lastResult.instantWinType === 'BOMB'
-                      ? 'BOMB! Pair 2 mengalahkan 4 of a Kind+'
-                      : 'Empat Kartu 2'}
-                </p>
-              )}
-            </div>
-
-            <div className="divide-y divide-white/12 border-y border-white/12">
-              {state.lastResult.settlements.map((s) => (
-                <div
-                  key={s.playerId}
-                  className={`flex items-center justify-between ${
-                    compact ? 'py-1.5 text-xs' : 'py-2.5 text-sm'
-                  }`}
-                >
-                  <div>
-                    <p className="font-bold text-white flex items-center gap-1.5">
-                      <span>{s.displayName}</span>
-                      {s.didShowOff && (
-                        <span className="px-1.5 py-0.5 rounded-full bg-[#ffe399]/20 border border-[#ffe399] text-[#ffe399] text-[9px] font-black">
-                          SHOW OFF
-                        </span>
-                      )}
-                    </p>
-                    <p className="text-[11px] text-white/65">
-                      {s.remainingCount === 0
-                        ? s.showOffMultiplier > 1
-                          ? `Habis kartu • Show Off ×${s.showOffMultiplier}`
-                          : 'Habis kartu'
-                        : `Sisa ${s.remainingCount} kartu${
-                            s.multiplier > 1 ? ` (×${s.multiplier})` : ''
-                          }${
-                            s.showOffMultiplier > 1 ? ` • Show Off ×${s.showOffMultiplier}` : ''
-                          }`}
-                    </p>
-                  </div>
-                  <div className="text-right tabular-nums">
-                    <p
-                      className={`font-black ${
-                        s.chipDelta >= 0 ? 'text-[#63e6be]' : 'text-[#ff87a6]'
-                      }`}
-                    >
-                      {s.chipDelta >= 0
-                        ? `+${s.chipDelta.toLocaleString()}`
-                        : s.chipDelta.toLocaleString()}
-                    </p>
-                    <p className="text-[11px] text-white/60">{s.newChips.toLocaleString()} chips</p>
-                  </div>
-                </div>
-              ))}
-            </div>
-
-            <div className="flex flex-wrap justify-end gap-2">
-              <button
-                type="button"
-                onClick={() => void leaveRoom()}
-                className={`sculpt-btn rounded-2xl font-bold text-white ${
-                  compact ? 'min-h-[36px] px-4 text-xs' : 'min-h-[44px] px-5 text-sm'
-                }`}
-              >
-                {t.leaveTable}
-              </button>
-              <button
-                type="button"
-                data-sfx="enter_game"
-                onClick={() => void nextRound()}
-                className={`sculpt-btn-cyan rounded-2xl font-black text-[#0f2033] ${
-                  compact ? 'min-h-[36px] px-5 text-xs' : 'min-h-[44px] px-6 text-sm'
-                }`}
-              >
-                {t.nextRound}
-              </button>
-            </div>
-          </div>
-        </div>
+        <CapsaRoundResultModal
+          result={state.lastResult}
+          seats={state.seats}
+          currentUserId={user.id}
+          isWaitingSpectator={isWaitingSpectator}
+          lastXpGain={lastXpGain}
+          lang={lang}
+          compact={compact}
+          leaveLabel={t.leaveTable}
+          nextRoundLabel={t.nextRound}
+          onLeave={() => void leaveRoom()}
+          onNextRound={() => void nextRound()}
+        />
       )}
     </div>
   );
