@@ -1,7 +1,9 @@
 import { useCallback, useEffect, useState } from 'react';
-import type {
+import {
   BotDifficulty,
   FriendshipStatus,
+  getLevelProgress,
+  getMinChipsForStake,
   LeaderboardEntry,
   PublicPlayerProfile,
   RoomSummary,
@@ -26,10 +28,10 @@ interface StakeChipTier {
 }
 
 const STAKE_CHIPS: StakeChipTier[] = [
-  { stake: 1_000, label: '1K', tier: 'emerald', tag: 'Pemula' },
-  { stake: 3_000, label: '3K', tier: 'emerald', tag: 'Standar' },
-  { stake: 5_000, label: '5K', tier: 'emerald', tag: 'Kasual' },
-  { stake: 20_000, label: '20K', tier: 'sapphire', tag: 'Menengah' },
+  { stake: 1_000, label: '1K', tier: 'emerald', tag: 'Starter' },
+  { stake: 3_000, label: '3K', tier: 'emerald', tag: 'Standard' },
+  { stake: 5_000, label: '5K', tier: 'emerald', tag: 'Casual' },
+  { stake: 20_000, label: '20K', tier: 'sapphire', tag: 'Mid' },
   { stake: 50_000, label: '50K', tier: 'sapphire', tag: 'Pro' },
   { stake: 100_000, label: '100K', tier: 'sapphire', tag: 'Master' },
   { stake: 250_000, label: '250K', tier: 'crimson', tag: 'Elite' },
@@ -227,10 +229,15 @@ export function LobbyScreen() {
     if (!token) return;
     try {
       const res = await api.claimDailyBonus(token);
-      showToast(`+${res.added.toLocaleString()} chip bonus harian diterima!`);
+      const xpSuffix = res.xpEarned ? ` & +${res.xpEarned} EXP` : '';
+      showToast(
+        lang === 'id'
+          ? `+${res.added.toLocaleString()} chip${xpSuffix} bonus harian diterima!`
+          : `+${res.added.toLocaleString()} chips${xpSuffix} daily bonus claimed!`,
+      );
       await refreshUser();
     } catch (err) {
-      showToast(err instanceof Error ? err.message : 'Bonus belum tersedia.');
+      showToast(err instanceof Error ? err.message : 'Daily bonus not available yet.');
     }
   }
 
@@ -268,12 +275,18 @@ export function LobbyScreen() {
     if (!token) return;
     try {
       const res = await api.claimRefill(token);
-      showToast(`+${res.added.toLocaleString()} chip isi ulang gratis diterima!`);
+      showToast(
+        lang === 'id'
+          ? `+${res.added.toLocaleString()} chip isi ulang gratis diterima!`
+          : `+${res.added.toLocaleString()} free refill chips claimed!`,
+      );
       await refreshUser();
     } catch (err) {
-      showToast(err instanceof Error ? err.message : 'Isi ulang belum tersedia.');
+      showToast(err instanceof Error ? err.message : 'Free refill not available yet.');
     }
   }
+
+  const xpProgress = getLevelProgress(user.xp ?? 0);
 
   return (
     <div
@@ -330,6 +343,23 @@ export function LobbyScreen() {
                     : 'Connecting...'}
               </span>
             </p>
+            {/* Compact EXP Progress Bar */}
+            <div
+              className={`mt-1 flex items-center gap-1.5 ${compact ? 'w-[86px]' : 'w-[128px]'}`}
+              title={`EXP ${xpProgress.currentLevelXp}/${xpProgress.nextLevelXp} (Lv.${xpProgress.level})`}
+            >
+              <div className="flex-1 h-1.5 rounded-full bg-[#1b2334]/85 overflow-hidden border border-white/10">
+                <div
+                  className="h-full rounded-full bg-gradient-to-r from-[#98f0e0] via-[#6cbcf2] to-[#5782e6] transition-all duration-300"
+                  style={{ width: `${Math.max(4, xpProgress.progressPercent)}%` }}
+                />
+              </div>
+              {!compact && (
+                <span className="text-[9px] font-bold text-[#a5d8ff] tabular-nums shrink-0">
+                  {xpProgress.progressPercent}%
+                </span>
+              )}
+            </div>
           </div>
         </button>
 
@@ -362,11 +392,11 @@ export function LobbyScreen() {
             <button
               type="button"
               onClick={handleRefill}
-              className={`sculpt-btn-gold rounded-full text-[#1d1404] font-black ${
+              className={`sculpt-btn-gold rounded-full font-black ${
                 compact ? 'min-h-[28px] px-2.5 text-[10px]' : 'min-h-[34px] px-3.5 text-xs'
               }`}
             >
-              +50K Gratis
+              {lang === 'id' ? '+50K Gratis' : '+50K Free'}
             </button>
           ) : (
             <button
@@ -375,20 +405,20 @@ export function LobbyScreen() {
               className={`sculpt-btn rounded-full text-[#ffe6a3] font-extrabold ${
                 compact ? 'min-h-[28px] px-2.5 text-[10px]' : 'min-h-[34px] px-3.5 text-xs'
               }`}
-              title="Klaim Bonus Harian +50K chip"
+              title={lang === 'id' ? 'Klaim Bonus Harian +50K chip' : 'Claim Daily Bonus +50K chips & +15 EXP'}
             >
               +Bonus
             </button>
           )}
         </div>
 
-        {/* Right: Sculpted Utility Pills */}
+        {/* Right: Sculpted Utility Pills (no duplicate Rules button; Rules is in bottom Hub strip) */}
         <div className="flex items-center gap-1.5 shrink-0">
           <button
             type="button"
             onClick={() => setFriendsModalTab(incomingFriendCount > 0 ? 'friends' : 'search')}
             title={lang === 'id' ? 'Cari Pemain & Daftar Teman' : 'Find Players & Friends'}
-            className={`sculpt-btn relative rounded-full font-extrabold text-[#63e6be] flex items-center gap-1 ${
+            className={`sculpt-btn relative rounded-full font-extrabold text-[#98f0e0] flex items-center gap-1 ${
               compact ? 'min-h-[28px] px-2.5 text-[10px]' : 'min-h-[36px] px-3.5 text-xs'
             }`}
           >
@@ -408,7 +438,7 @@ export function LobbyScreen() {
               <path d="M19 8v6" />
               <path d="M16 11h6" />
             </svg>
-            <span>{compact ? 'Teman' : lang === 'id' ? 'Cari / Teman' : 'Players'}</span>
+            <span>{compact ? (lang === 'id' ? 'Teman' : 'Friends') : lang === 'id' ? 'Teman' : 'Friends'}</span>
             {incomingFriendCount > 0 && (
               <span className="absolute -top-1 -right-1 min-w-[16px] h-4 px-1 rounded-full bg-[#f06595] text-white text-[9px] font-black flex items-center justify-center shadow">
                 {incomingFriendCount}
@@ -420,22 +450,13 @@ export function LobbyScreen() {
             <button
               type="button"
               onClick={() => setShowAdminModal(true)}
-              className={`sculpt-btn-gold rounded-full font-black text-[#1d1404] ${
+              className={`sculpt-btn-gold rounded-full font-black ${
                 compact ? 'min-h-[28px] px-2.5 text-[10px]' : 'min-h-[36px] px-3.5 text-xs'
               }`}
             >
               👑 Admin
             </button>
           )}
-          <button
-            type="button"
-            onClick={() => setShowRulesModal(true)}
-            className={`sculpt-btn rounded-full font-bold text-[#eef3ff] ${
-              compact ? 'min-h-[28px] px-2.5 text-[10px]' : 'min-h-[36px] px-3.5 text-xs'
-            }`}
-          >
-            {compact ? 'Aturan' : t.howToPlay}
-          </button>
           <button
             type="button"
             onClick={toggleTableTheme}
@@ -587,36 +608,8 @@ export function LobbyScreen() {
               />
             </div>
 
-            {/* Bottom Quick Action Sculpted Pills */}
+            {/* Bottom Quick Action Sculpted Pills (no duplicate Find Player; +Friends is in top HUD) */}
             <div className="flex items-center justify-center flex-wrap gap-2 sm:gap-3">
-              <button
-                type="button"
-                onClick={() => setFriendsModalTab('search')}
-                className={`sculpt-btn rounded-full font-bold text-[#63e6be] flex items-center gap-1.5 relative ${
-                  compact ? 'min-h-[32px] px-3 text-[11px]' : 'min-h-[42px] px-4 text-xs'
-                }`}
-              >
-                <svg
-                  width={compact ? 14 : 18}
-                  height={compact ? 14 : 18}
-                  viewBox="0 0 24 24"
-                  fill="none"
-                  stroke="currentColor"
-                  strokeWidth="2.3"
-                  strokeLinecap="round"
-                  strokeLinejoin="round"
-                  aria-hidden="true"
-                >
-                  <circle cx="11" cy="11" r="7" />
-                  <path d="m20 20-3.5-3.5" />
-                </svg>
-                <span>{lang === 'id' ? 'Cari Pemain' : 'Find Player'}</span>
-                {incomingFriendCount > 0 && (
-                  <span className="min-w-[16px] h-4 px-1 rounded-full bg-[#f06595] text-white text-[9px] font-black flex items-center justify-center">
-                    {incomingFriendCount}
-                  </span>
-                )}
-              </button>
               <button
                 type="button"
                 onClick={handleDailyBonus}
@@ -798,12 +791,12 @@ export function LobbyScreen() {
 
               {/* Table Column Headers */}
               <div
-                className={`grid grid-cols-[1.1fr_0.95fr_0.85fr_0.75fr_0.75fr_auto] items-center gap-2 border-b border-white/10 uppercase tracking-wider text-white/50 font-semibold shrink-0 ${
+                className={`grid grid-cols-[1.05fr_1fr_0.85fr_0.7fr_0.7fr_auto] items-center gap-2 border-b border-white/10 uppercase tracking-wider text-white/50 font-semibold shrink-0 ${
                   compact ? 'px-3 py-1.5 text-[9px]' : 'px-5 py-2.5 text-[10px]'
                 }`}
               >
                 <span>{lang === 'id' ? 'Taruhan' : 'Stake'}</span>
-                <span>{lang === 'id' ? 'Kelas' : 'Tier'}</span>
+                <span>{lang === 'id' ? 'Min Chip' : 'Min Chips'}</span>
                 <span>{lang === 'id' ? 'Tipe' : 'Type'}</span>
                 <span>{lang === 'id' ? 'Meja' : 'Tables'}</span>
                 <span>{lang === 'id' ? 'Pemain' : 'Players'}</span>
@@ -816,12 +809,18 @@ export function LobbyScreen() {
                   const matchingRooms = publicRooms.filter((r) => r.baseStake === chip.stake);
                   const tablesCount = matchingRooms.length;
                   const playersCount = matchingRooms.reduce((sum, r) => sum + r.playerCount, 0);
+                  const minChips = getMinChipsForStake(chip.stake);
+                  const canAfford = user.chips >= minChips;
+                  const minLabel =
+                    minChips >= 1_000_000
+                      ? `${Number.isInteger(minChips / 1_000_000) ? minChips / 1_000_000 : (minChips / 1_000_000).toFixed(1)}M`
+                      : `${Math.round(minChips / 1_000)}K`;
                   const isPinkType = chipPlayTarget === 'online' && idx % 2 === 0;
 
                   return (
                     <div
                       key={chip.stake}
-                      className={`grid grid-cols-[1.1fr_0.95fr_0.85fr_0.75fr_0.75fr_auto] items-center gap-2 hover:bg-white/[0.04] transition-colors ${
+                      className={`grid grid-cols-[1.05fr_1fr_0.85fr_0.7fr_0.7fr_auto] items-center gap-2 hover:bg-white/[0.04] transition-colors ${
                         compact ? 'px-3 py-2 text-xs' : 'px-5 py-3 text-sm'
                       }`}
                     >
@@ -839,8 +838,14 @@ export function LobbyScreen() {
                         <span className="truncate">{chip.label}</span>
                       </div>
 
-                      {/* Tier / Buy-in label */}
-                      <span className="text-white/80 font-medium truncate">{chip.tag}</span>
+                      {/* Min Chips (Buy-in) */}
+                      <span
+                        className={`font-medium tabular-nums truncate ${
+                          canAfford ? 'text-white/80' : 'text-[#ff87a6]/85'
+                        }`}
+                      >
+                        {minLabel}
+                      </span>
 
                       {/* Type (Pink vs Sky-Cyan alternating like 9-Max / 6-Max in ref) */}
                       <span
@@ -887,13 +892,18 @@ export function LobbyScreen() {
                         <span>{chipPlayTarget === 'bot' ? 3 : playersCount}</span>
                       </span>
 
-                      {/* Glowing JOIN button */}
+                      {/* Soft Claymorphic JOIN button */}
                       <button
                         type="button"
                         data-sfx="enter_game"
-                        disabled={actionBusy || !socketConnected}
+                        disabled={actionBusy || !socketConnected || !canAfford}
+                        title={
+                          canAfford
+                            ? `Join ${chip.label} table`
+                            : `Requires at least ${minChips.toLocaleString()} chips`
+                        }
                         onClick={() => void handleChipSelect(chip.stake)}
-                        className={`ref-cta-btn rounded-lg font-extrabold uppercase tracking-wider text-white disabled:opacity-45 shrink-0 ${
+                        className={`ref-cta-btn-sm rounded-lg font-extrabold uppercase tracking-wider disabled:opacity-35 shrink-0 ${
                           compact ? 'px-3 py-1 text-[10px]' : 'px-4 py-1.5 text-[11px]'
                         }`}
                       >
@@ -1082,19 +1092,38 @@ export function LobbyScreen() {
                                 : p.chips}
                           </span>
 
-                          {p.friendshipStatus === 'none' ? (
+                          {p.friendshipStatus === 'friends' && p.currentRoom?.canJoin ? (
+                            <button
+                              type="button"
+                              data-sfx="enter_game"
+                              disabled={actionBusy || user.chips < p.currentRoom.minChips}
+                              onClick={() =>
+                                void joinRoom({ roomId: p.currentRoom!.roomId }).catch((err) =>
+                                  showToast(err instanceof Error ? err.message : 'Failed to join table.'),
+                                )
+                              }
+                              title={
+                                p.currentRoom.status === 'playing'
+                                  ? 'Join table (Waiting for next round)'
+                                  : 'Join friend table'
+                              }
+                              className="ref-cta-btn-sm rounded-lg px-2 h-6 text-[9px] font-extrabold uppercase disabled:opacity-35"
+                            >
+                              {p.currentRoom.status === 'playing' ? 'Wait' : 'Join'}
+                            </button>
+                          ) : p.friendshipStatus === 'none' ? (
                             <button
                               type="button"
                               disabled={addingFriendId === p.id}
                               onClick={() => void handleQuickAddPlayer(p)}
-                              title={`Tambah @${p.username}`}
+                              title={`Add @${p.username}`}
                               className="w-7 h-6 rounded-lg bg-[#63e6be]/20 hover:bg-[#63e6be]/35 border border-[#63e6be]/60 text-[#63e6be] font-black text-xs flex items-center justify-center disabled:opacity-40"
                             >
                               +
                             </button>
                           ) : p.friendshipStatus === 'friends' ? (
                             <span
-                              title="Sudah Berteman"
+                              title="Friends"
                               className="w-7 h-6 rounded-lg bg-[#63e6be]/15 text-[#63e6be] font-black text-[10px] flex items-center justify-center"
                             >
                               ✓
@@ -1111,7 +1140,7 @@ export function LobbyScreen() {
                                   chips: p.chips,
                                 })
                               }
-                              title="Lihat status pertemanan"
+                              title="View friendship status"
                               className="w-7 h-6 rounded-lg bg-white/10 text-[#ffe6a3] font-black text-[10px] flex items-center justify-center"
                             >
                               ••

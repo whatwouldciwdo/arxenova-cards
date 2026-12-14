@@ -1,6 +1,6 @@
 import { FormEvent, useEffect, useState } from 'react';
 import { createPortal } from 'react-dom';
-import type { WalletTransaction } from '@arxenova/engine';
+import { getLevelProgress, WalletTransaction } from '@arxenova/engine';
 import { api } from '../lib/api';
 import { useAppStore } from '../store/useAppStore';
 
@@ -50,6 +50,8 @@ export function ProfileModal({ compact, onClose }: { compact: boolean; onClose: 
   const totalPlayed = mpPlayed + botPlayed;
   const totalWon = mpWon + botWon;
   const totalWinRate = totalPlayed > 0 ? Math.round((totalWon / totalPlayed) * 100) : 0;
+
+  const xpProgress = getLevelProgress(user.xp ?? 0);
 
   const initialsOption = (displayName.trim() || user.displayName).slice(0, 2).toUpperCase();
 
@@ -165,8 +167,35 @@ export function ProfileModal({ compact, onClose }: { compact: boolean; onClose: 
         <div className="flex-1 min-h-0 overflow-y-auto no-scrollbar">
           {tab === 'stats' && (
             <div className={`grid ${compact ? 'grid-cols-2 gap-3' : 'grid-cols-1 sm:grid-cols-2 gap-4'}`}>
-              {/* Left: Detailed Stats */}
+              {/* Left: EXP Progress + Detailed Stats */}
               <div className="space-y-2">
+                {/* EXP & Level Bar Card */}
+                <div className="rounded-2xl bg-[#242e42]/80 border border-white/12 p-2.5 space-y-1.5">
+                  <div className="flex items-center justify-between text-[11px]">
+                    <span className="font-black text-white">
+                      Lv.{xpProgress.level}{' '}
+                      <span className="text-[#98f0e0] font-semibold">
+                        → Lv.{xpProgress.level + 1}
+                      </span>
+                    </span>
+                    <span className="text-[10px] font-bold text-[#a5d8ff] tabular-nums">
+                      {xpProgress.currentLevelXp.toLocaleString()} /{' '}
+                      {xpProgress.nextLevelXp.toLocaleString()} EXP ({xpProgress.progressPercent}%)
+                    </span>
+                  </div>
+                  <div className="h-2 w-full rounded-full bg-[#1a2232] overflow-hidden border border-white/10">
+                    <div
+                      className="h-full rounded-full bg-gradient-to-r from-[#98f0e0] via-[#6cbcf2] to-[#5782e6] transition-all duration-300"
+                      style={{ width: `${Math.max(3, xpProgress.progressPercent)}%` }}
+                    />
+                  </div>
+                  <p className="text-[9px] text-white/55">
+                    {lang === 'id'
+                      ? `Total ${xpProgress.totalXp.toLocaleString()} EXP • Bot +20/+45 • Multiplayer +40/+90 • Harian +15`
+                      : `Total ${xpProgress.totalXp.toLocaleString()} EXP • Bot +20/+45 • Multiplayer +40/+90 • Daily +15`}
+                  </p>
+                </div>
+
                 <p className="text-[10px] font-extrabold uppercase tracking-wider text-[#a5d8ff]">
                   {lang === 'id' ? 'Statistik Capsa Banting' : 'Capsa Banting Statistics'}
                 </p>

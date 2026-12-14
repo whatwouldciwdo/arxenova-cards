@@ -14,7 +14,7 @@ interface FriendsModalProps {
 }
 
 export function FriendsModal({ compact, initialTab = 'search', onClose }: FriendsModalProps) {
-  const { token, lang, friends, refreshFriends, showToast } = useAppStore();
+  const { user, token, lang, friends, joinRoom, refreshFriends, showToast } = useAppStore();
   const [tab, setTab] = useState<SocialTab>(initialTab);
   const [query, setQuery] = useState('');
   const [results, setResults] = useState<PublicPlayerProfile[]>([]);
@@ -117,6 +117,19 @@ export function FriendsModal({ compact, initialTab = 'search', onClose }: Friend
       );
     } catch (err) {
       showToast(err instanceof Error ? err.message : 'Gagal memproses permintaan.');
+    } finally {
+      setBusyId(null);
+    }
+  }
+
+  async function handleJoinFriendRoom(roomId: string) {
+    if (busyId) return;
+    setBusyId(roomId);
+    try {
+      await joinRoom({ roomId });
+      onClose();
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Failed to join table.');
     } finally {
       setBusyId(null);
     }
@@ -492,7 +505,17 @@ export function FriendsModal({ compact, initialTab = 'search', onClose }: Friend
                           </p>
                           <p className="text-[10px] text-white/65">
                             <span className={f.isOnline ? 'text-[#63e6be] font-bold' : ''}>
-                              {f.isOnline ? 'Online' : 'Offline'}
+                              {f.currentRoom
+                                ? f.currentRoom.status === 'playing'
+                                  ? lang === 'id'
+                                    ? `Bermain (${f.currentRoom.playerCount}/4)`
+                                    : `Playing (${f.currentRoom.playerCount}/4)`
+                                  : lang === 'id'
+                                    ? `Di Meja (${f.currentRoom.playerCount}/4)`
+                                    : `In Table (${f.currentRoom.playerCount}/4)`
+                                : f.isOnline
+                                  ? 'Online'
+                                  : 'Offline'}
                             </span>{' '}
                             • Lv.{f.level} •{' '}
                             <span className="text-[#ffe6a3] font-bold">
@@ -502,6 +525,33 @@ export function FriendsModal({ compact, initialTab = 'search', onClose }: Friend
                         </div>
                       </button>
                       <div className="flex items-center gap-1.5 shrink-0">
+                        {f.currentRoom && f.currentRoom.canJoin && (
+                          <button
+                            type="button"
+                            data-sfx="enter_game"
+                            disabled={
+                              busyId === f.currentRoom.roomId ||
+                              (user?.chips ?? 0) < f.currentRoom.minChips
+                            }
+                            title={
+                              (user?.chips ?? 0) < f.currentRoom.minChips
+                                ? `Minimum ${f.currentRoom.minChips.toLocaleString()} chips required`
+                                : f.currentRoom.status === 'playing'
+                                  ? 'Join table as Waiting for next round'
+                                  : 'Join friend table'
+                            }
+                            onClick={() => void handleJoinFriendRoom(f.currentRoom!.roomId)}
+                            className="ref-cta-btn-sm min-h-[28px] px-3 rounded-full text-[10px] font-extrabold uppercase disabled:opacity-35"
+                          >
+                            {f.currentRoom.status === 'playing'
+                              ? lang === 'id'
+                                ? 'Gabung (Wait)'
+                                : 'Join (Wait)'
+                              : lang === 'id'
+                                ? 'Gabung'
+                                : 'Join'}
+                          </button>
+                        )}
                         <button
                           type="button"
                           onClick={() =>

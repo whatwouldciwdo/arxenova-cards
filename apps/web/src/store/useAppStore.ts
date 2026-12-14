@@ -9,10 +9,12 @@ import type {
   ChatMessage,
   ClientToServerEvents,
   FriendEntry,
+  RoomInvitePayload,
   RoomMode,
   ServerToClientEvents,
   ShowCardCategory,
   UserProfile,
+  WaitingPlayerSummary,
 } from '@arxenova/engine';
 import { api } from '../lib/api';
 import { Lang } from '../lib/i18n';
@@ -27,7 +29,16 @@ export interface ActiveRoom {
   name: string;
   hostId: string;
   countdownSeconds?: number | null;
+  isWaiting?: boolean;
+  waitingPlayers?: WaitingPlayerSummary[];
   state: CapsaClientState;
+}
+
+export interface XpGainNotice {
+  delta: number;
+  leveledUp: boolean;
+  level: number;
+  ts: number;
 }
 
 interface AppState {
@@ -38,6 +49,8 @@ interface AppState {
   socketConnected: boolean;
   activeRoom: ActiveRoom | null;
   friends: FriendEntry[];
+  incomingInvite: RoomInvitePayload | null;
+  lastXpGain: XpGainNotice | null;
   chatMessages: ChatMessage[];
   shownCardsEvent: CardsShownEventData | null;
   shownCategoriesThisRound: ShowCardCategory[];
@@ -56,6 +69,7 @@ interface AppState {
   showToast: (msg: string) => void;
   clearToast: () => void;
   dismissShownCards: () => void;
+  dismissIncomingInvite: () => void;
 
   hydrateAuth: () => Promise<void>;
   setSession: (token: string, user: UserProfile) => void;
@@ -76,6 +90,7 @@ interface AppState {
   quickMatch: (baseStake?: number) => Promise<void>;
   fillBots: (difficulty?: BotDifficulty) => Promise<void>;
   startRoom: () => Promise<void>;
+  invitePlayerToRoom: (targetUserId: string) => Promise<{ ok: boolean; error?: string }>;
   leaveRoom: () => Promise<void>;
   playCards: (cards: CardId[]) => Promise<{ ok: boolean; error?: string }>;
   passTurn: () => Promise<{ ok: boolean; error?: string }>;
@@ -98,11 +113,13 @@ export const useAppStore = create<AppState>((set, get) => ({
   socketConnected: false,
   activeRoom: null,
   friends: [],
+  incomingInvite: null,
+  lastXpGain: null,
   chatMessages: [],
   shownCardsEvent: null,
   shownCategoriesThisRound: [],
   toast: null,
-  lang: 'id',
+  lang: 'en',
   soundEnabled: true,
   fourColorDeck: true,
   tableTheme: 'slate',
@@ -137,6 +154,8 @@ export const useAppStore = create<AppState>((set, get) => ({
   clearToast: () => set({ toast: null }),
 
   dismissShownCards: () => set({ shownCardsEvent: null }),
+
+  dismissIncomingInvite: () => set({ incomingInvite: null }),
 
   hydrateAuth: async () => {
     const token = get().token;
@@ -180,6 +199,8 @@ export const useAppStore = create<AppState>((set, get) => ({
       socketConnected: false,
       activeRoom: null,
       friends: [],
+      incomingInvite: null,
+      lastXpGain: null,
       chatMessages: [],
       shownCardsEvent: null,
       shownCategoriesThisRound: [],
@@ -297,12 +318,40 @@ export const useAppStore = create<AppState>((set, get) => ({
       set((s) => ({ chatMessages: [...s.chatMessages.slice(-49), msg] }));
     });
 
-    socket.on('wallet:updated', ({ chips, notice }) => {
-      set((s) => (s.user ? { user: { ...s.user, chips } } : s));
+    socket.on('wallet:updated', ({ chips, xp, level, xpDelta, leveledUp, notice }) => {
+      set((s) => ({
+        user: s.user
+          ? {
+              ...s.user,
+              chips,
+              xp: typeof xp === 'number' ? xp : s.user.xp,
+              level: typeof level === 'number' ? level : s.user.level,
+            }
+          : s.user,
+        lastXpGain:
+          typeof xpDelta === 'number' && xpDelta > 0
+            ? {
+                delta: xpDelta,
+                leveledUp: Boolean(leveledUp),
+                level: typeof level === 'number' ? level : (s.user?.level ?? 1),
+                ts: Date.now(),
+              }
+            : s.lastXpGain,
+      }));
       if (notice) {
         sound.play('win');
         get().showToast(notice);
       }
+    });
+
+    socket.on('room:invited', (invite) => {
+      sound.play('countdown_go');
+      set({ incomingInvite: invite });
+      setTimeout(() => {
+        if (get().incomingInvite?.inviteId === invite.inviteId) {
+          set({ incomingInvite: null });
+        }
+      }, 30_000);
     });
 
     socket.on('social:notice', (notice) => {
@@ -398,7 +447,17 @@ export const useAppStore = create<AppState>((set, get) => ({
     await new Promise<void>((resolve, reject) => {
       socket.emit('room:start', (res) => {
         if (res.ok) resolve();
-        else reject(new Error(res.error || 'Gagal memulai permainan.'));
+        else reject(new Error(res.error || 'Failed to start match.'));
+      });
+    });
+  },
+
+  invitePlayerToRoom: async (targetUserId) => {
+    const socket = get().socket;
+    if (!socket) return { ok: false, error: 'Not connected to server.' };
+    return new Promise((resolve) => {
+      socket.emit('room:invite', { targetUserId }, (res) => {
+        resolve(res);
       });
     });
   },
@@ -413,6 +472,8 @@ export const useAppStore = create<AppState>((set, get) => ({
     set({
       activeRoom: null,
       friends: [],
+      incomingInvite: null,
+      lastXpGain: null,
       chatMessages: [],
       shownCardsEvent: null,
       shownCategoriesThisRound: [],

@@ -3,6 +3,7 @@ export * from './types/capsa.js';
 export * from './types/protocol.js';
 export * from './core/rng.js';
 export * from './core/deck.js';
+export * from './core/level.js';
 export * from './capsa/combinations.js';
 export * from './capsa/engine.js';
 export * from './capsa/hint.js';

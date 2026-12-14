@@ -16,6 +16,7 @@ import { api } from '../lib/api';
 import { copy } from '../lib/i18n';
 import { useViewportMode } from '../lib/useViewportMode';
 import { useAppStore } from '../store/useAppStore';
+import { InvitePlayerModal } from './InvitePlayerModal';
 import { PlayingCard } from './PlayingCard';
 import { PlayerProfileModal, PlayerProfileTarget } from './PlayerProfileModal';
 import { ProfileModal } from './ProfileModal';
@@ -48,6 +49,7 @@ export function CapsaTable() {
     user,
     token,
     activeRoom,
+    lastXpGain,
     chatMessages,
     shownCardsEvent,
     lang,
@@ -99,9 +101,10 @@ export function CapsaTable() {
   const roundModalTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const clearFlightTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
-  // In-table Player Profile (View Profile, Add Friend, Block, Report) UI state
+  // In-table Player Profile (View Profile, Add Friend, Block, Report) & Invite UI state
   const [profileTarget, setProfileTarget] = useState<PlayerProfileTarget | null>(null);
   const [showMyProfile, setShowMyProfile] = useState(false);
+  const [showInviteModal, setShowInviteModal] = useState(false);
   const [reportTarget, setReportTarget] = useState<{ playerId: string; displayName: string } | null>(
     null,
   );
@@ -252,6 +255,7 @@ export function CapsaTable() {
         setChatOpen(false);
         setProfileTarget(null);
         setShowMyProfile(false);
+        setShowInviteModal(false);
         setReportTarget(null);
       }
     }
@@ -313,10 +317,13 @@ export function CapsaTable() {
 
   if (!activeRoom || !state || !user) return null;
 
+  const isWaitingSpectator = Boolean(activeRoom.isWaiting || state.mySeatIndex === null);
+  const waitingPlayers = activeRoom.waitingPlayers ?? [];
   const mySeatIdx = state.mySeatIndex ?? 0;
   const countdownSeconds = activeRoom.countdownSeconds ?? null;
   const isCountingDown = countdownSeconds !== null && countdownSeconds > 0;
-  const isMyTurn = state.phase === 'PLAYING' && state.currentTurnSeat === mySeatIdx;
+  const isMyTurn =
+    !isWaitingSpectator && state.phase === 'PLAYING' && state.currentTurnSeat === state.mySeatIndex;
   const canPass = isMyTurn && state.tablePlay !== null;
   const isHost = activeRoom.hostId === user.id;
 
@@ -328,11 +335,12 @@ export function CapsaTable() {
     return state.seats[idx] ?? null;
   };
 
-  // Counter-clockwise seat mapping (New Big2): Bottom (me) -> Right (+1) -> Top (+2) -> Left (+3)
+  // Counter-clockwise seat mapping (New Big2): Bottom (me or seat 0) -> Right (+1) -> Top (+2) -> Left (+3)
   const seatRight = state.seats.length === 4 ? getRelativeSeat(1) : state.seats[1] ?? null;
   const seatTop = state.seats.length === 4 ? getRelativeSeat(2) : state.seats[2] ?? null;
   const seatLeft = state.seats.length === 4 ? getRelativeSeat(3) : state.seats[3] ?? null;
-  const mySeat = state.seats[mySeatIdx] ?? null;
+  const seatBottomSpectated = isWaitingSpectator ? state.seats[0] ?? null : null;
+  const mySeat = !isWaitingSpectator ? state.seats[mySeatIdx] ?? null : null;
 
   const throwDirectionClass = (() => {
     if (!state.tablePlay) return '';
@@ -476,7 +484,11 @@ export function CapsaTable() {
   const visibleChatMessages = chatMessages.filter((m) => !blockedSet.has(m.senderId));
   const hiddenChatCount = chatMessages.length - visibleChatMessages.length;
 
-  const isMyPassed = state.phase === 'PLAYING' && state.tablePlay !== null && Boolean(mySeat?.hasPassed);
+  const isMyPassed =
+    !isWaitingSpectator &&
+    state.phase === 'PLAYING' &&
+    state.tablePlay !== null &&
+    Boolean(mySeat?.hasPassed);
 
   function openSeatProfile(seat: {
     playerId: string;
@@ -696,6 +708,26 @@ export function CapsaTable() {
           compact ? 'top-2 right-2.5' : 'top-4 right-4'
         }`}
       >
+        <button
+          type="button"
+          onClick={() => setShowInviteModal(true)}
+          title={lang === 'id' ? 'Undang Teman / Pemain Lobi' : 'Invite Friends or Lobby Players'}
+          className={`ref-cta-btn-sm rounded-full font-extrabold flex items-center gap-1 ${
+            compact ? 'px-2.5 py-1 text-[10px]' : 'px-3.5 py-1.5 text-xs'
+          }`}
+        >
+          <span>+ {lang === 'id' ? 'Undang' : 'Invite'}</span>
+        </button>
+        {waitingPlayers.length > 0 && (
+          <span
+            title={waitingPlayers.map((w) => w.displayName).join(', ')}
+            className={`rounded-full bg-[#ffe399]/20 border border-[#ffe399]/60 font-bold text-[#ffe6a3] ${
+              compact ? 'px-2 py-1 text-[10px]' : 'px-3 py-1.5 text-xs'
+            }`}
+          >
+            {waitingPlayers.length} {lang === 'id' ? 'Menunggu' : 'Waiting'}
+          </span>
+        )}
         {activeRoom.inviteCode && (
           <button
             type="button"
@@ -712,9 +744,9 @@ export function CapsaTable() {
             compact ? 'px-2.5 py-1 text-[10px]' : 'px-3.5 py-1.5 text-xs'
           }`}
         >
-          <span>{state.roundNumber > 0 ? `R${state.roundNumber}` : 'Lobi'}</span>
+          <span>{state.roundNumber > 0 ? `R${state.roundNumber}` : 'Lobby'}</span>
           <span className="mx-1.5 opacity-45">•</span>
-          <span className="text-[#63e6be]">{formatShortChips(state.config.baseStake)}</span>
+          <span className="text-[#98f0e0]">{formatShortChips(state.config.baseStake)}</span>
         </div>
       </div>
 
@@ -843,7 +875,16 @@ export function CapsaTable() {
                   {t.waitingPlayers} ({state.seats.length}/4)
                 </p>
                 {isHost ? (
-                  <div className="flex items-center justify-center gap-2">
+                  <div className="flex items-center justify-center flex-wrap gap-2">
+                    <button
+                      type="button"
+                      onClick={() => setShowInviteModal(true)}
+                      className={`sculpt-btn rounded-full font-bold text-[#98f0e0] ${
+                        compact ? 'min-h-[30px] px-3 text-[10px]' : 'min-h-[40px] px-4 text-xs'
+                      }`}
+                    >
+                      + {lang === 'id' ? 'Undang Pemain' : 'Invite Players'}
+                    </button>
                     {state.seats.length < 4 && (
                       <button
                         type="button"
@@ -861,7 +902,7 @@ export function CapsaTable() {
                       data-sfx="enter_game"
                       disabled={isCountingDown}
                       onClick={() => void startRoom()}
-                      className={`sculpt-btn-cyan rounded-full font-black text-[#0f2033] disabled:opacity-40 ${
+                      className={`ref-cta-btn rounded-full font-black disabled:opacity-40 ${
                         compact ? 'min-h-[30px] px-4 text-[10px]' : 'min-h-[40px] px-5 text-xs'
                       }`}
                     >
@@ -869,7 +910,20 @@ export function CapsaTable() {
                     </button>
                   </div>
                 ) : (
-                  <p className="text-[11px] text-white/65">Menunggu host memulai...</p>
+                  <div className="space-y-1.5">
+                    <p className="text-[11px] text-white/65">
+                      {lang === 'id' ? 'Menunggu host memulai...' : 'Waiting for host to start...'}
+                    </p>
+                    <button
+                      type="button"
+                      onClick={() => setShowInviteModal(true)}
+                      className={`sculpt-btn rounded-full font-bold text-[#98f0e0] ${
+                        compact ? 'min-h-[28px] px-3 text-[10px]' : 'min-h-[34px] px-4 text-xs'
+                      }`}
+                    >
+                      + {lang === 'id' ? 'Undang Pemain' : 'Invite Players'}
+                    </button>
+                  </div>
                 )}
               </div>
             ) : state.phase === 'PRE_PLAY_SHOW' ? (
@@ -1085,7 +1139,7 @@ export function CapsaTable() {
                 onToggleShowOff={() => toggleSeatShowOff(seatTop.seatIndex)}
               />
             ) : (
-              <EmptyOrb compact={compact} />
+              <EmptyOrb compact={compact} onClick={() => setShowInviteModal(true)} />
             )}
           </div>
 
@@ -1120,7 +1174,7 @@ export function CapsaTable() {
                 onToggleShowOff={() => toggleSeatShowOff(seatLeft.seatIndex)}
               />
             ) : (
-              <EmptyOrb compact={compact} />
+              <EmptyOrb compact={compact} onClick={() => setShowInviteModal(true)} />
             )}
           </div>
 
@@ -1155,9 +1209,41 @@ export function CapsaTable() {
                 onToggleShowOff={() => toggleSeatShowOff(seatRight.seatIndex)}
               />
             ) : (
-              <EmptyOrb compact={compact} />
+              <EmptyOrb compact={compact} onClick={() => setShowInviteModal(true)} />
             )}
           </div>
+
+          {/* Bottom Seated Player indicator when viewing table in WAITING spectator status */}
+          {seatBottomSpectated && (
+            <div
+              className={`absolute left-1/2 -translate-x-1/2 z-20 ${
+                compact ? '-bottom-3' : '-bottom-5'
+              }`}
+            >
+              <button
+                type="button"
+                onClick={() => openSeatProfile(seatBottomSpectated)}
+                className="rounded-full bg-[#242e42]/90 hover:bg-[#2f3c56] border border-white/20 px-3 py-1 flex items-center gap-2 shadow-lg text-xs"
+              >
+                <span className="w-6 h-6 rounded-full sculpt-orb flex items-center justify-center text-[10px] font-black text-white">
+                  {seatBottomSpectated.avatar}
+                </span>
+                <span className="font-bold text-white truncate max-w-[110px]">
+                  {seatBottomSpectated.displayName}
+                </span>
+                <span className="px-1.5 py-0.5 rounded-full bg-[#6cbcf2]/25 text-[#a5d8ff] text-[10px] font-black tabular-nums">
+                  {seatBottomSpectated.cardCount}
+                </span>
+                {state.phase === 'PLAYING' &&
+                  state.tablePlay !== null &&
+                  seatBottomSpectated.hasPassed && (
+                    <span className="px-1.5 py-0.5 rounded-full bg-gradient-to-r from-[#f3709c] to-[#d4447c] text-white text-[9px] font-black">
+                      PASS
+                    </span>
+                  )}
+              </button>
+            </div>
+          )}
         </div>
       </main>
 
@@ -1221,11 +1307,15 @@ export function CapsaTable() {
                   {mySeat?.avatar ?? user.avatar}
                 </div>
               )}
-              {isMyPassed && (
+              {isWaitingSpectator ? (
+                <span className="absolute -bottom-1.5 left-1/2 -translate-x-1/2 px-1.5 py-0.5 rounded-full bg-[#f59f00] text-[#1d1404] text-[7px] font-black tracking-wider shadow whitespace-nowrap">
+                  WAIT
+                </span>
+              ) : isMyPassed ? (
                 <span className="absolute -bottom-1.5 left-1/2 -translate-x-1/2 px-2 py-0.5 rounded-full bg-gradient-to-r from-[#f3709c] to-[#d4447c] border border-[#ffd2df]/70 text-white text-[8px] font-black tracking-wider shadow whitespace-nowrap">
                   PASS
                 </span>
-              )}
+              ) : null}
             </button>
 
             <div className={`leading-tight ${compact ? 'text-[10px]' : 'text-xs'}`}>
@@ -1262,8 +1352,49 @@ export function CapsaTable() {
           </div>
         </div>
 
-        {/* Center-Bottom: 13-Card Hand + Floating "GROUP" Button directly above selected cards */}
-        <div className="flex-1 min-w-0 relative flex flex-col items-center">
+        {/* Center-Bottom + Right: WAITING Spectator Banner OR 13-Card Hand + Action Cluster */}
+        {isWaitingSpectator ? (
+          <div className="flex-1 min-w-0 flex items-center justify-between gap-2 glass-panel rounded-2xl px-3.5 py-2">
+            <div className="flex items-center gap-2.5 min-w-0">
+              <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-[#ffe399]/20 border border-[#ffe399]/70 text-[#ffe6a3] text-[10px] font-black tracking-wider shrink-0">
+                <span className="w-1.5 h-1.5 rounded-full bg-[#ffe399] animate-pulse" />
+                WAITING
+              </span>
+              <p className={`text-[#e6eeff] font-semibold truncate ${compact ? 'text-[10px]' : 'text-xs'}`}>
+                {state.phase === 'ROUND_END'
+                  ? lang === 'id'
+                    ? 'Ronde selesai — tekan Ronde Berikutnya untuk langsung ikut bermain!'
+                    : 'Round finished — press Next Round to take your seat!'
+                  : lang === 'id'
+                    ? 'Permainan sedang berlangsung — kamu otomatis masuk bermain di ronde berikutnya.'
+                    : 'Game in progress — you will automatically take a seat on the next round.'}
+              </p>
+            </div>
+            <div className="flex items-center gap-1.5 shrink-0">
+              <button
+                type="button"
+                onClick={() => setShowInviteModal(true)}
+                className={`sculpt-btn rounded-xl font-bold text-[#98f0e0] ${
+                  compact ? 'min-h-[28px] px-2.5 text-[10px]' : 'min-h-[34px] px-3 text-xs'
+                }`}
+              >
+                + {lang === 'id' ? 'Undang' : 'Invite'}
+              </button>
+              <button
+                type="button"
+                onClick={() => void leaveRoom()}
+                className={`sculpt-btn-pink rounded-xl font-black ${
+                  compact ? 'min-h-[28px] px-2.5 text-[10px]' : 'min-h-[34px] px-3.5 text-xs'
+                }`}
+              >
+                {t.leaveTable}
+              </button>
+            </div>
+          </div>
+        ) : (
+          <>
+            {/* Center-Bottom: 13-Card Hand + Floating "GROUP" Button directly above selected cards */}
+            <div className="flex-1 min-w-0 relative flex flex-col items-center">
           {/* Floating GROUP / UNGROUP pill strip directly above selected cards */}
           {selected.length > 0 && state.phase === 'PLAYING' && (
             <div
@@ -1432,7 +1563,7 @@ export function CapsaTable() {
               data-sfx="none"
               disabled={!isMyTurn || selected.length === 0 || !selectedCombo || submitting}
               onClick={() => void handlePlay()}
-              className={`sculpt-btn-cyan rounded-2xl font-black text-[#0d1f33] disabled:opacity-35 ${
+              className={`sculpt-btn-cyan rounded-2xl font-black disabled:opacity-35 ${
                 compact ? 'min-h-[34px] px-3.5 text-xs' : 'min-h-[44px] px-5 text-sm'
               }`}
             >
@@ -1441,6 +1572,8 @@ export function CapsaTable() {
             </button>
           </div>
         </div>
+          </>
+        )}
       </footer>
 
       {/* FLOATING GLASS CHAT DRAWER (Bottom-Left) */}
@@ -1591,6 +1724,16 @@ export function CapsaTable() {
         <ProfileModal compact={compact} onClose={() => setShowMyProfile(false)} />
       )}
 
+      {showInviteModal && (
+        <InvitePlayerModal
+          roomId={activeRoom.roomId}
+          roomName={activeRoom.name}
+          inviteCode={activeRoom.inviteCode}
+          compact={compact}
+          onClose={() => setShowInviteModal(false)}
+        />
+      )}
+
       {/* ROUND RESULT MODAL (opens after flying chips animation finishes) */}
       {state.phase === 'ROUND_END' && state.lastResult && showRoundModal && !isCountingDown && (
         <div
@@ -1612,8 +1755,16 @@ export function CapsaTable() {
                 id="round-result-title"
                 className={`font-black text-white ${compact ? 'text-lg' : 'text-2xl'}`}
               >
-                {state.lastResult.winnerName} Menang!
+                {state.lastResult.winnerName} {lang === 'id' ? 'Menang!' : 'Wins!'}
               </h2>
+              {lastXpGain && Date.now() - lastXpGain.ts < 30_000 && !isWaitingSpectator && (
+                <p className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-[#6cbcf2]/20 border border-[#6cbcf2]/50 text-[#a5d8ff] text-[11px] font-black">
+                  <span>+{lastXpGain.delta} EXP</span>
+                  {lastXpGain.leveledUp && (
+                    <span className="text-[#ffe6a3]">• LEVEL UP Lv.{lastXpGain.level}!</span>
+                  )}
+                </p>
+              )}
               {state.lastResult.instantWinType && (
                 <p className="text-xs font-bold text-[#63e6be]">
                   Menang Instan:{' '}
@@ -1968,16 +2119,18 @@ function ChipFlightOverlay({
   );
 }
 
-function EmptyOrb({ compact }: { compact: boolean }) {
+function EmptyOrb({ compact, onClick }: { compact: boolean; onClick?: () => void }) {
   return (
-    <div
-      className={`rounded-full bg-gradient-to-br from-[#63e6be]/85 to-[#38b2ac]/85 border-2 border-white/35 text-[#0f2033] font-black flex items-center justify-center shadow-lg ${
+    <button
+      type="button"
+      onClick={onClick}
+      className={`ref-cta-btn-sm rounded-full font-black flex items-center justify-center ${
         compact ? 'w-9 h-9 text-base' : 'w-12 h-12 text-xl'
       }`}
-      title="Kursi kosong"
+      title="Invite player to seat"
     >
       +
-    </div>
+    </button>
   );
 }
 

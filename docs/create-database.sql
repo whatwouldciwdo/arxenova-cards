@@ -21,6 +21,7 @@ CREATE TABLE IF NOT EXISTS users (
   google_id TEXT,
   chips BIGINT NOT NULL DEFAULT 100000,
   level INT NOT NULL DEFAULT 1,
+  xp INT NOT NULL DEFAULT 0,
   stats JSONB NOT NULL,
   last_daily_bonus_at TIMESTAMPTZ,
   last_refill_at TIMESTAMPTZ,

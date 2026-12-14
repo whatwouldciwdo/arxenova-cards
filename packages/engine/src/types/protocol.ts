@@ -23,6 +23,7 @@ export interface UserProfile {
   email?: string;
   chips: number;
   level: number;
+  xp: number;
   blockedUserIds: string[];
   stats: {
     capsa: {
@@ -39,6 +40,17 @@ export interface UserProfile {
 
 export type FriendshipStatus = 'none' | 'friends' | 'outgoing_pending' | 'incoming_pending';
 
+export interface PlayerRoomPresence {
+  roomId: string;
+  roomName: string;
+  baseStake: number;
+  minChips: number;
+  playerCount: number;
+  maxPlayers: number;
+  status: 'waiting' | 'playing';
+  canJoin: boolean;
+}
+
 export interface PublicPlayerProfile {
   id: string;
   username: string;
@@ -47,11 +59,13 @@ export interface PublicPlayerProfile {
   type: 'guest' | 'registered';
   role: UserRole;
   level: number;
+  xp: number;
   chips: number;
   stats: UserProfile['stats'];
   isOnline: boolean;
   friendshipStatus: FriendshipStatus;
   isBlocked: boolean;
+  currentRoom?: PlayerRoomPresence;
 }
 
 export interface FriendEntry {
@@ -60,10 +74,51 @@ export interface FriendEntry {
   displayName: string;
   avatar: string;
   level: number;
+  xp: number;
   chips: number;
   isOnline: boolean;
   status: 'accepted' | 'incoming' | 'outgoing';
   since: string;
+  currentRoom?: PlayerRoomPresence;
+}
+
+export interface InviteCandidate {
+  userId: string;
+  username: string;
+  displayName: string;
+  avatar: string;
+  level: number;
+  chips: number;
+  isOnline: boolean;
+  inLobby: boolean;
+  isFriend: boolean;
+  canAfford: boolean;
+  alreadyInRoom: boolean;
+}
+
+export interface RoomInvitePayload {
+  inviteId: string;
+  roomId: string;
+  roomName: string;
+  inviteCode?: string;
+  baseStake: number;
+  minChips: number;
+  playerCount: number;
+  maxPlayers: number;
+  isGameInProgress: boolean;
+  fromUserId: string;
+  fromDisplayName: string;
+  fromUsername: string;
+  fromAvatar: string;
+  timestamp: number;
+}
+
+export interface WaitingPlayerSummary {
+  playerId: string;
+  username?: string;
+  displayName: string;
+  avatar: string;
+  chips: number;
 }
 
 export interface SocialNotice {
@@ -169,6 +224,11 @@ export interface ClientToServerEvents {
 
   'room:start': (ack?: (res: { ok: boolean; error?: string }) => void) => void;
 
+  'room:invite': (
+    payload: { targetUserId: string },
+    ack?: (res: { ok: boolean; error?: string }) => void,
+  ) => void;
+
   'capsa:play': (
     payload: { actionId: string; version: number; cards: CardId[] },
     ack?: (res: { ok: boolean; error?: string }) => void,
@@ -206,6 +266,8 @@ export interface ServerToClientEvents {
     name: string;
     hostId: string;
     countdownSeconds?: number | null;
+    isWaiting?: boolean;
+    waitingPlayers?: WaitingPlayerSummary[];
     state: CapsaClientState;
   }) => void;
 
@@ -222,7 +284,15 @@ export interface ServerToClientEvents {
   }) => void;
 
   'chat:message': (msg: ChatMessage) => void;
-  'wallet:updated': (payload: { chips: number; notice?: string }) => void;
+  'wallet:updated': (payload: {
+    chips: number;
+    xp?: number;
+    level?: number;
+    xpDelta?: number;
+    leveledUp?: boolean;
+    notice?: string;
+  }) => void;
   'social:notice': (payload: SocialNotice) => void;
+  'room:invited': (payload: RoomInvitePayload) => void;
   'error:notice': (payload: { message: string }) => void;
 }

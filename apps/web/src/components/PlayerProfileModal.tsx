@@ -1,6 +1,11 @@
 import { useEffect, useState } from 'react';
 import { createPortal } from 'react-dom';
-import type { BotDifficulty, FriendshipStatus, PublicPlayerProfile } from '@arxenova/engine';
+import {
+  BotDifficulty,
+  FriendshipStatus,
+  getLevelProgress,
+  PublicPlayerProfile,
+} from '@arxenova/engine';
 import { api } from '../lib/api';
 import { useAppStore } from '../store/useAppStore';
 
@@ -29,7 +34,8 @@ export function PlayerProfileModal({
   onReport,
   onFriendshipChange,
 }: PlayerProfileModalProps) {
-  const { user, token, lang, setBlockedUserIds, refreshFriends, showToast } = useAppStore();
+  const { user, token, lang, activeRoom, joinRoom, setBlockedUserIds, refreshFriends, showToast } =
+    useAppStore();
   const [profile, setProfile] = useState<PublicPlayerProfile | null>(null);
   const [loading, setLoading] = useState(!target.isBot);
   const [error, setError] = useState<string | null>(null);
@@ -182,6 +188,20 @@ export function PlayerProfileModal({
   const totalPlayed = mpPlayed + botPlayed;
   const totalWon = mpWon + botWon;
   const totalWinRate = totalPlayed > 0 ? Math.round((totalWon / totalPlayed) * 100) : 0;
+  const xpProgress = getLevelProgress(profile?.xp ?? 0);
+
+  async function handleJoinPlayerRoom() {
+    if (!profile?.currentRoom || busy) return;
+    setBusy(true);
+    try {
+      await joinRoom({ roomId: profile.currentRoom.roomId });
+      onClose();
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Failed to join table.');
+    } finally {
+      setBusy(false);
+    }
+  }
 
   const modal = (
     <div
@@ -301,6 +321,58 @@ export function PlayerProfileModal({
           </p>
         ) : profile ? (
           <>
+            {/* EXP Progress Bar */}
+            <div className="rounded-2xl bg-[#242e42]/80 border border-white/12 px-3 py-2 space-y-1">
+              <div className="flex items-center justify-between text-[10px]">
+                <span className="font-black text-white">Lv.{xpProgress.level}</span>
+                <span className="text-[#a5d8ff] font-bold tabular-nums">
+                  {xpProgress.currentLevelXp.toLocaleString()} /{' '}
+                  {xpProgress.nextLevelXp.toLocaleString()} EXP ({xpProgress.progressPercent}%)
+                </span>
+              </div>
+              <div className="h-1.5 w-full rounded-full bg-[#1a2232] overflow-hidden">
+                <div
+                  className="h-full rounded-full bg-gradient-to-r from-[#98f0e0] via-[#6cbcf2] to-[#5782e6]"
+                  style={{ width: `${Math.max(3, xpProgress.progressPercent)}%` }}
+                />
+              </div>
+            </div>
+
+            {/* Join Friend's Table Banner (when viewer is in Lobby and player is in a table) */}
+            {!isMe && !activeRoom && profile.currentRoom && profile.currentRoom.canJoin && (
+              <div className="rounded-2xl bg-[#5bb8f6]/12 border border-[#6cbcf2]/40 px-3 py-2 flex items-center justify-between gap-2">
+                <div className="min-w-0">
+                  <p className="text-xs font-extrabold text-white truncate">
+                    {profile.currentRoom.roomName}
+                  </p>
+                  <p className="text-[10px] text-[#a5d8ff]">
+                    {profile.currentRoom.status === 'playing'
+                      ? lang === 'id'
+                        ? 'Sedang bermain • Gabung sebagai Waiting'
+                        : 'Game in progress • Join as Waiting'
+                      : lang === 'id'
+                        ? `Menunggu di meja (${profile.currentRoom.playerCount}/4)`
+                        : `Open seat (${profile.currentRoom.playerCount}/4)`}
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  data-sfx="enter_game"
+                  disabled={busy || (user?.chips ?? 0) < profile.currentRoom.minChips}
+                  onClick={() => void handleJoinPlayerRoom()}
+                  className="ref-cta-btn-sm rounded-xl px-3 py-1.5 text-[11px] font-extrabold uppercase shrink-0 disabled:opacity-40"
+                >
+                  {profile.currentRoom.status === 'playing'
+                    ? lang === 'id'
+                      ? 'Gabung (Wait)'
+                      : 'Join (Wait)'
+                    : lang === 'id'
+                      ? 'Gabung'
+                      : 'Join'}
+                </button>
+              </div>
+            )}
+
             {/* Stats Grid */}
             <div className="grid grid-cols-2 gap-2">
               <MiniStat

@@ -1,6 +1,7 @@
 import type {
   FriendEntry,
   FriendshipStatus,
+  InviteCandidate,
   LeaderboardEntry,
   PlayerReport,
   PublicPlayerProfile,
@@ -104,11 +105,19 @@ export const api = {
       token,
     );
   },
+  getInviteCandidates(token: string, roomId: string) {
+    return request<{
+      minChips: number;
+      baseStake: number;
+      friends: InviteCandidate[];
+      lobbyPlayers: InviteCandidate[];
+    }>(`/api/rooms/${encodeURIComponent(roomId)}/invite-candidates`, {}, token);
+  },
   getTransactions(token: string) {
     return request<{ transactions: WalletTransaction[] }>('/api/me/transactions', {}, token);
   },
   claimDailyBonus(token: string) {
-    return request<{ user: UserProfile; added: number }>(
+    return request<{ user: UserProfile; added: number; xpEarned?: number; leveledUp?: boolean }>(
       '/api/wallet/daily-bonus',
       { method: 'POST' },
       token,

@@ -1,6 +1,6 @@
 import crypto from 'node:crypto';
 import jwt from 'jsonwebtoken';
-import { UserProfile } from '@arxenova/engine';
+import { getTotalXpForLevel, UserProfile } from '@arxenova/engine';
 import {
   Database,
   INITIAL_CHIPS,
@@ -91,6 +91,7 @@ export class AuthService {
       passwordHash: hashPassword(password),
       chips: ADMIN_INITIAL_CHIPS,
       level: 99,
+      xp: getTotalXpForLevel(99),
       blockedUserIds: [],
       stats: {
         capsa: {
@@ -132,6 +133,7 @@ export class AuthService {
       avatar: displayName.slice(0, 2).toUpperCase(),
       chips: INITIAL_CHIPS,
       level: 1,
+      xp: 0,
       blockedUserIds: [],
       stats: {
         capsa: {
@@ -208,6 +210,7 @@ export class AuthService {
       passwordHash: hashPassword(input.password),
       chips: INITIAL_CHIPS,
       level: 1,
+      xp: 0,
       blockedUserIds: [],
       stats: {
         capsa: {

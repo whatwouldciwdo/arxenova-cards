@@ -12,10 +12,14 @@ export function App() {
     user,
     authLoading,
     activeRoom,
+    incomingInvite,
     lang,
     tableTheme,
     toast,
     clearToast,
+    dismissIncomingInvite,
+    joinRoom,
+    showToast,
     hydrateAuth,
     leaveRoom,
   } = useAppStore();
@@ -75,7 +79,9 @@ export function App() {
             height={512}
             className="w-12 h-12 object-contain animate-pulse drop-shadow-lg"
           />
-          <span>Memuat sesi Arxenova Cards...</span>
+          <span>
+            {lang === 'id' ? 'Memuat sesi Arxenova Cards...' : 'Loading Arxenova Cards...'}
+          </span>
         </div>
       ) : !user ? (
         <AuthScreen />
@@ -85,8 +91,97 @@ export function App() {
         <LobbyScreen />
       )}
 
+      {/* Incoming Real-Time Table Invite Popup */}
+      {incomingInvite && (
+        <div
+          key={incomingInvite.inviteId}
+          role="dialog"
+          aria-label="Table Invitation"
+          className="fixed top-3 right-3 z-[85] w-[300px] sm:w-[340px] glass-panel rounded-2xl p-3 text-xs text-[#f1f5ff] space-y-2.5 animate-toast-in border border-[#6cbcf2]/50"
+        >
+          <div className="flex items-start justify-between gap-2">
+            <div className="flex items-center gap-2 min-w-0">
+              <span className="w-9 h-9 rounded-full sculpt-orb flex items-center justify-center font-black text-xs text-white shrink-0">
+                {incomingInvite.fromAvatar}
+              </span>
+              <div className="min-w-0">
+                <p className="font-extrabold text-white truncate">
+                  {incomingInvite.fromDisplayName}{' '}
+                  <span className="text-[#98f0e0] font-semibold text-[10px]">
+                    @{incomingInvite.fromUsername}
+                  </span>
+                </p>
+                <p className="text-[11px] text-[#bfd0f0] truncate">
+                  {lang === 'id' ? 'Mengundangmu ke' : 'Invited you to'}{' '}
+                  <strong className="text-white">{incomingInvite.roomName}</strong>
+                </p>
+              </div>
+            </div>
+            <button
+              type="button"
+              onClick={dismissIncomingInvite}
+              className="sculpt-btn w-6 h-6 rounded-full text-white/75 text-[10px] font-black flex items-center justify-center shrink-0"
+              aria-label="Dismiss invite"
+            >
+              ✕
+            </button>
+          </div>
+
+          <div className="flex items-center justify-between text-[10px] text-[#cfe0ff] bg-[#242e42]/70 rounded-xl px-2.5 py-1.5">
+            <span>
+              {lang === 'id' ? 'Taruhan' : 'Stake'}:{' '}
+              <strong className="text-[#ffe6a3]">
+                {incomingInvite.baseStake.toLocaleString()}
+              </strong>
+            </span>
+            <span>
+              {incomingInvite.playerCount}/{incomingInvite.maxPlayers}{' '}
+              {lang === 'id' ? 'pemain' : 'players'}
+            </span>
+          </div>
+
+          {incomingInvite.isGameInProgress && (
+            <p className="text-[10px] text-[#ffe6a3] font-semibold">
+              {lang === 'id'
+                ? 'Ronde sedang berlangsung — kamu akan masuk dengan status WAITING.'
+                : 'Round in progress — you will join as WAITING for next round.'}
+            </p>
+          )}
+
+          <div className="grid grid-cols-2 gap-2">
+            <button
+              type="button"
+              onClick={dismissIncomingInvite}
+              className="sculpt-btn min-h-[32px] rounded-xl text-[11px] font-bold text-white/85"
+            >
+              {lang === 'id' ? 'Tolak' : 'Decline'}
+            </button>
+            <button
+              type="button"
+              data-sfx="enter_game"
+              onClick={() => {
+                const targetRoomId = incomingInvite.roomId;
+                dismissIncomingInvite();
+                void joinRoom({ roomId: targetRoomId }).catch((err) =>
+                  showToast(err instanceof Error ? err.message : 'Failed to join table.'),
+                );
+              }}
+              className="ref-cta-btn-sm min-h-[32px] rounded-xl text-[11px] font-extrabold uppercase"
+            >
+              {incomingInvite.isGameInProgress
+                ? lang === 'id'
+                  ? 'Gabung (Wait)'
+                  : 'Join (Wait)'
+                : lang === 'id'
+                  ? 'Gabung Meja'
+                  : 'Join Table'}
+            </button>
+          </div>
+        </div>
+      )}
+
       {/* Sculpted Glass Notification Popup (Top-Right Corner, unified with Table UI) */}
-      {toast && (
+      {toast && !incomingInvite && (
         <div
           key={toast}
           role="status"

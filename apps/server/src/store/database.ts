@@ -3,10 +3,14 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { Client, Pool } from 'pg';
 import {
+  calculateCapsaRoundXp,
   FriendEntry,
   FriendshipStatus,
+  getLevelProgress,
+  getTotalXpForLevel,
   LeaderboardEntry,
   PlayerReport,
+  PlayerRoomPresence,
   PublicPlayerProfile,
   ReportReason,
   UserProfile,
@@ -63,6 +67,7 @@ const DB_FILE = path.join(DATA_DIR, 'db.json');
 
 export const INITIAL_CHIPS = 100_000;
 export const DAILY_BONUS_CHIPS = 50_000;
+export const DAILY_BONUS_XP = 15;
 export const REFILL_THRESHOLD = 5_000;
 export const REFILL_AMOUNT = 50_000;
 export const REFILL_COOLDOWN_MS = 60 * 60 * 1000; // 1 hour
@@ -79,8 +84,23 @@ const DEFAULT_STATS: UserProfile['stats'] = {
 
 function normalizeUser(raw: Partial<StoredUser> & { id: string }): StoredUser {
   const now = new Date().toISOString();
-  const displayName = raw.displayName || 'Pemain';
+  const displayName = raw.displayName || 'Player';
   const username = raw.username ? sanitizeUsernameInput(raw.username) : '';
+  const stats: UserProfile['stats'] = {
+    capsa: {
+      multiplayerPlayed: Number(raw.stats?.capsa?.multiplayerPlayed ?? 0),
+      multiplayerWon: Number(raw.stats?.capsa?.multiplayerWon ?? 0),
+      botPlayed: Number(raw.stats?.capsa?.botPlayed ?? 0),
+      botWon: Number(raw.stats?.capsa?.botWon ?? 0),
+      biggestWin: Number(raw.stats?.capsa?.biggestWin ?? 0),
+    },
+  };
+  let xp = Number.isFinite(Number(raw.xp)) ? Math.max(0, Math.floor(Number(raw.xp))) : 0;
+  const rawLevel = Math.max(1, Math.floor(Number(raw.level ?? 1)));
+  if (xp === 0 && rawLevel > 1) {
+    xp = getTotalXpForLevel(rawLevel);
+  }
+  const computedLevel = Math.max(rawLevel, getLevelProgress(xp).level);
   return {
     id: raw.id,
     type: raw.type === 'registered' ? 'registered' : 'guest',
@@ -92,17 +112,10 @@ function normalizeUser(raw: Partial<StoredUser> & { id: string }): StoredUser {
     passwordHash: raw.passwordHash,
     googleId: raw.googleId,
     chips: Math.max(0, Math.floor(Number(raw.chips ?? INITIAL_CHIPS))),
-    level: Math.max(1, Math.floor(Number(raw.level ?? 1))),
+    level: computedLevel,
+    xp,
     blockedUserIds: Array.isArray(raw.blockedUserIds) ? [...raw.blockedUserIds] : [],
-    stats: {
-      capsa: {
-        multiplayerPlayed: Number(raw.stats?.capsa?.multiplayerPlayed ?? 0),
-        multiplayerWon: Number(raw.stats?.capsa?.multiplayerWon ?? 0),
-        botPlayed: Number(raw.stats?.capsa?.botPlayed ?? 0),
-        botWon: Number(raw.stats?.capsa?.botWon ?? 0),
-        biggestWin: Number(raw.stats?.capsa?.biggestWin ?? 0),
-      },
-    },
+    stats,
     lastDailyBonusAt: raw.lastDailyBonusAt,
     lastRefillAt: raw.lastRefillAt,
     createdAt: raw.createdAt || now,
@@ -231,6 +244,7 @@ export class Database {
         google_id TEXT,
         chips BIGINT NOT NULL DEFAULT ${INITIAL_CHIPS},
         level INT NOT NULL DEFAULT 1,
+        xp INT NOT NULL DEFAULT 0,
         stats JSONB NOT NULL,
         last_daily_bonus_at TIMESTAMPTZ,
         last_refill_at TIMESTAMPTZ,
@@ -238,6 +252,7 @@ export class Database {
         last_login_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
       );
       ALTER TABLE users ADD COLUMN IF NOT EXISTS username TEXT;
+      ALTER TABLE users ADD COLUMN IF NOT EXISTS xp INT NOT NULL DEFAULT 0;
       CREATE INDEX IF NOT EXISTS idx_users_email_lower ON users (LOWER(email));
 
       CREATE TABLE IF NOT EXISTS wallet_transactions (
@@ -287,6 +302,7 @@ export class Database {
     `);
 
     await this.backfillMissingPgUsernames();
+    await this.backfillMissingPgXp();
     await this.pool.query(`
       CREATE UNIQUE INDEX IF NOT EXISTS idx_users_username_lower
         ON users (LOWER(username))
@@ -330,6 +346,37 @@ export class Database {
       const seed = role === 'admin' ? 'admin' : email ? email.split('@')[0] || displayName : displayName;
       const username = await this.generateUniqueUsername(seed);
       await this.pool.query('UPDATE users SET username = $2 WHERE id = $1', [id, username]);
+    }
+  }
+
+  private async backfillMissingPgXp(): Promise<void> {
+    if (!this.pool) return;
+    const res = await this.pool.query(
+      `SELECT id, level, stats FROM users WHERE COALESCE(xp, 0) = 0`,
+    );
+    for (const row of res.rows) {
+      const id = String(row.id);
+      const existingLevel = Math.max(1, Number(row.level ?? 1));
+      const rawStats = (row.stats as UserProfile['stats'] | null) ?? DEFAULT_STATS;
+      const mpPlayed = Number(rawStats?.capsa?.multiplayerPlayed ?? 0);
+      const mpWon = Number(rawStats?.capsa?.multiplayerWon ?? 0);
+      const botPlayed = Number(rawStats?.capsa?.botPlayed ?? 0);
+      const botWon = Number(rawStats?.capsa?.botWon ?? 0);
+      const retroXp =
+        mpWon * 90 +
+        Math.max(0, mpPlayed - mpWon) * 40 +
+        botWon * 45 +
+        Math.max(0, botPlayed - botWon) * 20;
+      const minXpForLevel = existingLevel > 1 ? getTotalXpForLevel(existingLevel) : 0;
+      const finalXp = Math.max(retroXp, minXpForLevel);
+      if (finalXp > 0) {
+        const finalLevel = Math.max(existingLevel, getLevelProgress(finalXp).level);
+        await this.pool.query('UPDATE users SET xp = $2, level = $3 WHERE id = $1', [
+          id,
+          finalXp,
+          finalLevel,
+        ]);
+      }
     }
   }
 
@@ -417,6 +464,7 @@ export class Database {
       googleId: row.google_id ? String(row.google_id) : undefined,
       chips: Number(row.chips ?? 0),
       level: Number(row.level ?? 1),
+      xp: Number(row.xp ?? 0),
       blockedUserIds,
       stats: rawStats,
       lastDailyBonusAt: row.last_daily_bonus_at ? new Date(String(row.last_daily_bonus_at)).toISOString() : undefined,
@@ -447,6 +495,21 @@ export class Database {
     if (res.rowCount === 0) return null;
     const blocked = await this.getBlockedIds(id);
     return this.mapPgUserRow(res.rows[0] as Record<string, unknown>, blocked);
+  }
+
+  async getUsersByIds(ids: string[]): Promise<StoredUser[]> {
+    const uniqueIds = [...new Set(ids.filter(Boolean))];
+    if (uniqueIds.length === 0) return [];
+    if (!this.pool) {
+      const result: StoredUser[] = [];
+      for (const id of uniqueIds) {
+        const u = this.data.users[id];
+        if (u) result.push({ ...u, blockedUserIds: await this.getBlockedIds(id) });
+      }
+      return result;
+    }
+    const res = await this.pool.query('SELECT * FROM users WHERE id = ANY($1::text[])', [uniqueIds]);
+    return res.rows.map((r) => this.mapPgUserRow(r as Record<string, unknown>));
   }
 
   async getUserByEmail(email: string): Promise<StoredUser | null> {
@@ -521,10 +584,10 @@ export class Database {
     await this.pool.query(
       `INSERT INTO users (
         id, type, role, username, display_name, avatar, email, password_hash, google_id,
-        chips, level, stats, last_daily_bonus_at, last_refill_at, created_at, last_login_at
+        chips, level, xp, stats, last_daily_bonus_at, last_refill_at, created_at, last_login_at
       ) VALUES (
         $1, $2, $3, $4, $5, $6, $7, $8, $9,
-        $10, $11, $12::jsonb, $13, $14, $15, $16
+        $10, $11, $12, $13::jsonb, $14, $15, $16, $17
       )
       ON CONFLICT (id) DO UPDATE SET
         type = EXCLUDED.type,
@@ -537,6 +600,7 @@ export class Database {
         google_id = EXCLUDED.google_id,
         chips = EXCLUDED.chips,
         level = EXCLUDED.level,
+        xp = EXCLUDED.xp,
         stats = EXCLUDED.stats,
         last_daily_bonus_at = EXCLUDED.last_daily_bonus_at,
         last_refill_at = EXCLUDED.last_refill_at,
@@ -553,6 +617,7 @@ export class Database {
         normalized.googleId ?? null,
         normalized.chips,
         normalized.level,
+        normalized.xp,
         JSON.stringify(normalized.stats),
         normalized.lastDailyBonusAt ?? null,
         normalized.lastRefillAt ?? null,
@@ -664,11 +729,18 @@ export class Database {
 
   async recordCapsaRound(
     userId: string,
-    opts: { isMultiplayer: boolean; won: boolean; chipDelta: number; newChips: number },
-  ): Promise<StoredUser | null> {
+    opts: {
+      isMultiplayer: boolean;
+      won: boolean;
+      isInstantWin?: boolean;
+      chipDelta: number;
+      newChips: number;
+    },
+  ): Promise<{ user: StoredUser; xpEarned: number; leveledUp: boolean; previousLevel: number } | null> {
     const user = await this.getUserById(userId);
     if (!user) return null;
 
+    const previousLevel = user.level;
     user.chips = Math.max(0, Math.floor(opts.newChips));
     if (opts.isMultiplayer) {
       user.stats.capsa.multiplayerPlayed += 1;
@@ -681,8 +753,13 @@ export class Database {
       user.stats.capsa.biggestWin = opts.chipDelta;
     }
 
-    const totalPlayed = user.stats.capsa.multiplayerPlayed + user.stats.capsa.botPlayed;
-    user.level = Math.max(1, Math.floor(totalPlayed / 5) + 1);
+    const xpEarned = calculateCapsaRoundXp({
+      isMultiplayer: opts.isMultiplayer,
+      won: opts.won,
+      isInstantWin: opts.isInstantWin,
+    });
+    user.xp = Math.max(0, user.xp + xpEarned);
+    user.level = Math.max(user.level, getLevelProgress(user.xp).level);
 
     const saved = await this.saveUser(user);
     if (opts.chipDelta !== 0) {
@@ -694,25 +771,35 @@ export class Database {
         note: opts.isMultiplayer ? 'Capsa Banting Multiplayer' : 'Capsa Banting vs Bot',
       });
     }
-    return saved;
+    return {
+      user: saved,
+      xpEarned,
+      leveledUp: saved.level > previousLevel,
+      previousLevel,
+    };
   }
 
   async claimDailyBonus(
     userId: string,
-  ): Promise<{ ok: true; user: StoredUser; added: number } | { ok: false; error: string }> {
+  ): Promise<
+    { ok: true; user: StoredUser; added: number; xpEarned: number; leveledUp: boolean } | { ok: false; error: string }
+  > {
     const user = await this.getUserById(userId);
-    if (!user) return { ok: false, error: 'Pengguna tidak ditemukan.' };
+    if (!user) return { ok: false, error: 'User not found.' };
 
     const now = Date.now();
     if (user.lastDailyBonusAt) {
       const elapsed = now - new Date(user.lastDailyBonusAt).getTime();
       if (elapsed < 24 * 60 * 60 * 1000) {
         const hoursLeft = Math.ceil((24 * 60 * 60 * 1000 - elapsed) / (60 * 60 * 1000));
-        return { ok: false, error: `Bonus harian sudah diklaim. Coba lagi dalam ${hoursLeft} jam.` };
+        return { ok: false, error: `Daily bonus already claimed. Try again in ${hoursLeft}h.` };
       }
     }
 
+    const previousLevel = user.level;
     user.chips += DAILY_BONUS_CHIPS;
+    user.xp = Math.max(0, user.xp + DAILY_BONUS_XP);
+    user.level = Math.max(user.level, getLevelProgress(user.xp).level);
     user.lastDailyBonusAt = new Date(now).toISOString();
     const saved = await this.saveUser(user);
     await this.logTransaction({
@@ -720,9 +807,15 @@ export class Database {
       delta: DAILY_BONUS_CHIPS,
       balanceAfter: saved.chips,
       reason: 'daily_bonus',
-      note: 'Bonus Harian Gratis',
+      note: 'Free Daily Bonus',
     });
-    return { ok: true, user: saved, added: DAILY_BONUS_CHIPS };
+    return {
+      ok: true,
+      user: saved,
+      added: DAILY_BONUS_CHIPS,
+      xpEarned: DAILY_BONUS_XP,
+      leveledUp: saved.level > previousLevel,
+    };
   }
 
   async claimBankruptcyRefill(
@@ -903,6 +996,7 @@ export class Database {
     targetId: string,
     viewerId: string,
     onlineUserIds: Set<string>,
+    getRoomPresence?: (uid: string) => PlayerRoomPresence | undefined,
   ): Promise<PublicPlayerProfile | null> {
     const target = await this.getUserById(targetId);
     if (!target) return null;
@@ -918,11 +1012,13 @@ export class Database {
       type: target.type,
       role: target.role,
       level: target.level,
+      xp: target.xp,
       chips: target.chips,
       stats: target.stats,
       isOnline: onlineUserIds.has(target.id),
       friendshipStatus,
       isBlocked: blockedIds.includes(target.id),
+      currentRoom: getRoomPresence?.(target.id),
     };
   }
 
@@ -931,6 +1027,7 @@ export class Database {
     viewerId: string,
     onlineUserIds: Set<string>,
     limit = 20,
+    getRoomPresence?: (uid: string) => PlayerRoomPresence | undefined,
   ): Promise<PublicPlayerProfile[]> {
     const safeLimit = Math.min(40, Math.max(1, limit));
     const q = sanitizeUsernameInput(query);
@@ -1009,11 +1106,13 @@ export class Database {
       type: u.type,
       role: u.role,
       level: u.level,
+      xp: u.xp,
       chips: u.chips,
       stats: u.stats,
       isOnline: onlineUserIds.has(u.id),
       friendshipStatus: friendshipMap.get(u.id) ?? 'none',
       isBlocked: blockedSet.has(u.id),
+      currentRoom: getRoomPresence?.(u.id),
     }));
   }
 
@@ -1144,7 +1243,11 @@ export class Database {
     );
   }
 
-  async listFriends(userId: string, onlineUserIds: Set<string>): Promise<FriendEntry[]> {
+  async listFriends(
+    userId: string,
+    onlineUserIds: Set<string>,
+    getRoomPresence?: (uid: string) => PlayerRoomPresence | undefined,
+  ): Promise<FriendEntry[]> {
     const entries: FriendEntry[] = [];
     if (!this.pool) {
       for (const f of this.data.friendships) {
@@ -1164,16 +1267,18 @@ export class Database {
           displayName: other.displayName,
           avatar: other.avatar,
           level: other.level,
+          xp: other.xp,
           chips: other.chips,
           isOnline: onlineUserIds.has(other.id),
           status,
           since: f.updatedAt || f.createdAt,
+          currentRoom: status === 'accepted' ? getRoomPresence?.(other.id) : undefined,
         });
       }
     } else {
       const res = await this.pool.query(
         `SELECT f.requester_id, f.addressee_id, f.status, f.updated_at,
-                u.id AS other_id, u.username, u.display_name, u.avatar, u.level, u.chips
+                u.id AS other_id, u.username, u.display_name, u.avatar, u.level, u.xp, u.chips
          FROM friendships f
          JOIN users u ON u.id = CASE WHEN f.requester_id = $1 THEN f.addressee_id ELSE f.requester_id END
          WHERE f.requester_id = $1 OR f.addressee_id = $1
@@ -1192,10 +1297,12 @@ export class Database {
           displayName: String(r.display_name),
           avatar: String(r.avatar),
           level: Number(r.level ?? 1),
+          xp: Number(r.xp ?? 0),
           chips: Number(r.chips ?? 0),
           isOnline: onlineUserIds.has(otherId),
           status,
           since: r.updated_at ? new Date(String(r.updated_at)).toISOString() : new Date().toISOString(),
+          currentRoom: status === 'accepted' ? getRoomPresence?.(otherId) : undefined,
         });
       }
     }
@@ -1430,6 +1537,7 @@ export class Database {
       email: user.email,
       chips: user.chips,
       level: user.level,
+      xp: user.xp,
       blockedUserIds: user.blockedUserIds ?? [],
       stats: user.stats,
       lastDailyBonusAt: user.lastDailyBonusAt,

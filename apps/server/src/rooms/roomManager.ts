@@ -17,6 +17,10 @@ import {
   detectShowableHighlights,
   finalizePrePlayShow,
   findLegalPlays,
+  getMinChipsForStake,
+  InviteCandidate,
+  PlayerRoomPresence,
+  RoomInvitePayload,
   RoomMode,
   RoomSummary,
   ServerToClientEvents,
@@ -24,6 +28,7 @@ import {
   startCapsaRound,
   submitPrePlayShowDecision,
   toCapsaClientState,
+  WaitingPlayerSummary,
 } from '@arxenova/engine';
 import { Database, StoredUser } from '../store/database.js';
 
@@ -63,6 +68,7 @@ interface CapsaRoom {
   hostId: string;
   config: CapsaConfig;
   members: RoomMember[];
+  waitingQueue: RoomMember[];
   engine: CapsaEngineState | null;
   processedActionIds: Set<string>;
   shownThisRound: Set<string>;
@@ -97,10 +103,17 @@ export class RoomManager {
     return result;
   }
 
-  notifyWalletUpdated(userId: string, chips: number, notice?: string): void {
+  notifyWalletUpdated(
+    userId: string,
+    chips: number,
+    notice?: string,
+    extra?: { xp?: number; level?: number; xpDelta?: number; leveledUp?: boolean },
+  ): void {
     const room = this.getUserRoom(userId);
     if (room) {
-      const member = room.members.find((m) => m.playerId === userId);
+      const member =
+        room.members.find((m) => m.playerId === userId) ??
+        room.waitingQueue.find((m) => m.playerId === userId);
       if (member) {
         member.chips = chips;
       }
@@ -118,13 +131,123 @@ export class RoomManager {
     const sockets = this.userSockets.get(userId);
     if (sockets) {
       for (const sid of sockets) {
-        this.io.to(sid).emit('wallet:updated', { chips, notice });
+        this.io.to(sid).emit('wallet:updated', { chips, notice, ...extra });
       }
     }
   }
 
   getOnlineUserIds(): Set<string> {
     return new Set(this.userSockets.keys());
+  }
+
+  getPlayerRoomPresence(userId: string): PlayerRoomPresence | undefined {
+    const room = this.getUserRoom(userId);
+    if (!room) return undefined;
+    const isGameRunning =
+      room.countdownSeconds !== null ||
+      (room.engine !== null && room.engine.phase !== 'WAITING');
+    return {
+      roomId: room.roomId,
+      roomName: room.name,
+      baseStake: room.config.baseStake,
+      minChips: getMinChipsForStake(room.config.baseStake),
+      playerCount: room.members.length,
+      maxPlayers: 4,
+      status: isGameRunning ? 'playing' : 'waiting',
+      canJoin: room.waitingQueue.length < 4,
+    };
+  }
+
+  async getRoomInviteCandidates(
+    roomId: string,
+    requesterId: string,
+  ): Promise<
+    | {
+        ok: true;
+        minChips: number;
+        baseStake: number;
+        friends: InviteCandidate[];
+        lobbyPlayers: InviteCandidate[];
+      }
+    | { ok: false; error: string }
+  > {
+    const room = this.rooms.get(roomId);
+    if (!room) return { ok: false, error: 'Room not found.' };
+    const inRoom =
+      room.members.some((m) => m.playerId === requesterId) ||
+      room.waitingQueue.some((m) => m.playerId === requesterId);
+    if (!inRoom) return { ok: false, error: 'You are not in this room.' };
+
+    const minChips = getMinChipsForStake(room.config.baseStake);
+    const onlineIds = this.getOnlineUserIds();
+    const roomMemberIds = new Set<string>([
+      ...room.members.map((m) => m.playerId),
+      ...room.waitingQueue.map((m) => m.playerId),
+    ]);
+    const blockedIds = new Set(await this.db.getBlockedIds(requesterId));
+
+    const allFriends = await this.db.listFriends(requesterId, onlineIds, (uid) =>
+      this.getPlayerRoomPresence(uid),
+    );
+    const acceptedFriends = allFriends.filter(
+      (f) => f.status === 'accepted' && !blockedIds.has(f.userId),
+    );
+    const friendIdSet = new Set(acceptedFriends.map((f) => f.userId));
+
+    const friends: InviteCandidate[] = acceptedFriends.map((f) => ({
+      userId: f.userId,
+      username: f.username,
+      displayName: f.displayName,
+      avatar: f.avatar,
+      level: f.level,
+      chips: f.chips,
+      isOnline: f.isOnline,
+      inLobby: f.isOnline && !this.userRoomMap.has(f.userId),
+      isFriend: true,
+      canAfford: f.chips >= minChips,
+      alreadyInRoom: roomMemberIds.has(f.userId),
+    }));
+
+    const lobbyUserIds = [...onlineIds].filter(
+      (uid) =>
+        uid !== requesterId &&
+        !this.userRoomMap.has(uid) &&
+        !blockedIds.has(uid) &&
+        !roomMemberIds.has(uid),
+    );
+    const lobbyUsers = await this.db.getUsersByIds(lobbyUserIds);
+    const lobbyPlayers: InviteCandidate[] = lobbyUsers.map((u) => ({
+      userId: u.id,
+      username: u.username,
+      displayName: u.displayName,
+      avatar: u.avatar,
+      level: u.level,
+      chips: u.chips,
+      isOnline: true,
+      inLobby: true,
+      isFriend: friendIdSet.has(u.id),
+      canAfford: u.chips >= minChips,
+      alreadyInRoom: false,
+    }));
+
+    const sortCandidates = (a: InviteCandidate, b: InviteCandidate) => {
+      const score = (c: InviteCandidate) =>
+        (c.alreadyInRoom ? -100 : 0) +
+        (c.isOnline ? 20 : 0) +
+        (c.inLobby ? 10 : 0) +
+        (c.canAfford ? 15 : 0);
+      return score(b) - score(a) || b.chips - a.chips;
+    };
+    friends.sort(sortCandidates);
+    lobbyPlayers.sort(sortCandidates);
+
+    return {
+      ok: true,
+      minChips,
+      baseStake: room.config.baseStake,
+      friends,
+      lobbyPlayers,
+    };
   }
 
   notifySocialEvent(userId: string, notice: SocialNotice): void {
@@ -143,7 +266,9 @@ export class RoomManager {
   ): void {
     const room = this.getUserRoom(userId);
     if (!room) return;
-    const member = room.members.find((m) => m.playerId === userId);
+    const member =
+      room.members.find((m) => m.playerId === userId) ??
+      room.waitingQueue.find((m) => m.playerId === userId);
     if (member) {
       member.displayName = displayName;
       member.avatar = avatar;
@@ -185,12 +310,14 @@ export class RoomManager {
     }
     socketSet.add(socket.id);
 
-    // Reconnect check: if user already belongs to an active room, restore them!
+    // Reconnect check: if user already belongs to an active room (seated or waiting), restore them!
     const existingRoomId = this.userRoomMap.get(user.id);
     if (existingRoomId) {
       const room = this.rooms.get(existingRoomId);
       if (room) {
-        const member = room.members.find((m) => m.playerId === user.id);
+        const member =
+          room.members.find((m) => m.playerId === user.id) ??
+          room.waitingQueue.find((m) => m.playerId === user.id);
         if (member) {
           if (member.disconnectTimer) {
             clearTimeout(member.disconnectTimer);
@@ -215,19 +342,27 @@ export class RoomManager {
     socket.on('room:create', async (payload, ack) => {
       try {
         if (payload.gameType !== 'capsa') {
-          ack({ ok: false, error: "Texas Hold'em sedang dalam tahap pengembangan berikutnya. Pilih Capsa Banting." });
+          ack({ ok: false, error: "Texas Hold'em is coming in the next update. Choose Capsa Banting." });
           return;
         }
-        this.leaveCurrentRoom(socket, user.id);
-
         const freshUser = (await this.db.getUserById(user.id)) ?? user;
-        const roomId = `room_${crypto.randomUUID().slice(0, 8)}`;
-        const inviteCode = payload.mode === 'private' ? this.generateInviteCode() : undefined;
-
         const config: CapsaConfig = {
           ...DEFAULT_CAPSA_CONFIG,
           ...payload.config,
         };
+        const minChips = getMinChipsForStake(config.baseStake);
+        if (freshUser.chips < minChips) {
+          ack({
+            ok: false,
+            error: `Not enough chips for this table (minimum ${minChips.toLocaleString()} chips required).`,
+          });
+          return;
+        }
+
+        this.leaveCurrentRoom(socket, user.id);
+
+        const roomId = `room_${crypto.randomUUID().slice(0, 8)}`;
+        const inviteCode = payload.mode === 'private' ? this.generateInviteCode() : undefined;
 
         const room: CapsaRoom = {
           roomId,
@@ -236,10 +371,10 @@ export class RoomManager {
           name:
             payload.name?.trim().slice(0, 32) ||
             (payload.mode === 'bot'
-              ? 'Meja Latihan vs Bot'
+              ? 'Practice vs Bots'
               : payload.mode === 'private'
-                ? `Room Privat ${freshUser.displayName}`
-                : `Meja Publik ${freshUser.displayName}`),
+                ? `${freshUser.displayName}'s Private Room`
+                : `${freshUser.displayName}'s Public Table`),
           hostId: freshUser.id,
           config,
           members: [
@@ -254,6 +389,7 @@ export class RoomManager {
               isConnected: true,
             },
           ],
+          waitingQueue: [],
           engine: null,
           processedActionIds: new Set(),
           shownThisRound: new Set(),
@@ -301,8 +437,10 @@ export class RoomManager {
           return;
         }
 
-        // Already in this room?
-        const existing = room.members.find((m) => m.playerId === user.id);
+        // Already in this room (seated or waiting)?
+        const existing =
+          room.members.find((m) => m.playerId === user.id) ??
+          room.waitingQueue.find((m) => m.playerId === user.id);
         if (existing) {
           existing.socketId = socket.id;
           existing.isConnected = true;
@@ -312,20 +450,21 @@ export class RoomManager {
           return;
         }
 
-        if (room.members.length >= 4) {
-          ack({ ok: false, error: 'Meja sudah penuh (4/4 pemain).' });
-          return;
-        }
-
-        if (room.engine && room.engine.phase === 'PLAYING') {
-          ack({ ok: false, error: 'Permainan di meja ini sedang berlangsung.' });
-          return;
-        }
-
-        this.leaveCurrentRoom(socket, user.id);
-
         const freshUser = (await this.db.getUserById(user.id)) ?? user;
-        room.members.push({
+        const minChips = getMinChipsForStake(room.config.baseStake);
+        if (freshUser.chips < minChips) {
+          ack({
+            ok: false,
+            error: `Not enough chips to join this table (minimum ${minChips.toLocaleString()} chips required).`,
+          });
+          return;
+        }
+
+        const isGameRunning =
+          room.countdownSeconds !== null ||
+          (room.engine !== null && room.engine.phase !== 'WAITING');
+
+        const newMember: RoomMember = {
           playerId: freshUser.id,
           username: freshUser.username,
           displayName: freshUser.displayName,
@@ -334,7 +473,47 @@ export class RoomManager {
           chips: freshUser.chips,
           socketId: socket.id,
           isConnected: true,
-        });
+        };
+
+        if (isGameRunning) {
+          if (room.waitingQueue.length >= 4) {
+            ack({ ok: false, error: 'Waiting queue for this table is full.' });
+            return;
+          }
+          this.leaveCurrentRoom(socket, user.id);
+          room.waitingQueue.push(newMember);
+          this.userRoomMap.set(freshUser.id, room.roomId);
+          socket.join(room.roomId);
+          this.io.to(room.roomId).emit('room:event', {
+            name: 'player_joined',
+            data: { playerId: freshUser.id, displayName: freshUser.displayName, isWaiting: true },
+          });
+          this.broadcastRoomState(room);
+          ack({ ok: true, roomId: room.roomId });
+          return;
+        }
+
+        if (room.members.length < 4) {
+          this.leaveCurrentRoom(socket, user.id);
+          room.members.push(newMember);
+        } else {
+          const botIdx = room.members.findIndex((m) => m.isBot);
+          if (botIdx >= 0) {
+            this.leaveCurrentRoom(socket, user.id);
+            room.members[botIdx] = newMember;
+          } else if (room.waitingQueue.length < 4) {
+            this.leaveCurrentRoom(socket, user.id);
+            room.waitingQueue.push(newMember);
+            this.userRoomMap.set(freshUser.id, room.roomId);
+            socket.join(room.roomId);
+            this.broadcastRoomState(room);
+            ack({ ok: true, roomId: room.roomId });
+            return;
+          } else {
+            ack({ ok: false, error: 'Table is full (4/4 players).' });
+            return;
+          }
+        }
 
         this.userRoomMap.set(freshUser.id, room.roomId);
         socket.join(room.roomId);
@@ -344,7 +523,6 @@ export class RoomManager {
           data: { playerId: freshUser.id, displayName: freshUser.displayName },
         });
 
-        // Auto-start with 5-4-3-2-1 countdown if 4 players reached in public room
         if (room.mode === 'public' && room.members.length === 4) {
           this.clearQuickMatchTimer(room);
           this.beginRoomCountdown(room, () => this.startRoomGame(room));
@@ -366,6 +544,17 @@ export class RoomManager {
           return;
         }
 
+        const requestedStake = payload.baseStake ?? DEFAULT_CAPSA_CONFIG.baseStake;
+        const freshCheckUser = (await this.db.getUserById(user.id)) ?? user;
+        const minChipsReq = getMinChipsForStake(requestedStake);
+        if (freshCheckUser.chips < minChipsReq) {
+          ack({
+            ok: false,
+            error: `Not enough chips for this stake (minimum ${minChipsReq.toLocaleString()} chips required).`,
+          });
+          return;
+        }
+
         // Find an open waiting public room (prefer matching baseStake if specified)
         const openRoom =
           [...this.rooms.values()].find(
@@ -375,7 +564,8 @@ export class RoomManager {
               r.countdownSeconds === null &&
               r.members.length < 4 &&
               !r.members.some((m) => m.playerId === user.id) &&
-              (!payload.baseStake || r.config.baseStake === payload.baseStake),
+              (!payload.baseStake || r.config.baseStake === payload.baseStake) &&
+              freshCheckUser.chips >= getMinChipsForStake(r.config.baseStake),
           ) ??
           [...this.rooms.values()].find(
             (r) =>
@@ -383,7 +573,8 @@ export class RoomManager {
               (!r.engine || r.engine.phase === 'WAITING') &&
               r.countdownSeconds === null &&
               r.members.length < 4 &&
-              !r.members.some((m) => m.playerId === user.id),
+              !r.members.some((m) => m.playerId === user.id) &&
+              freshCheckUser.chips >= getMinChipsForStake(r.config.baseStake),
           );
 
         if (openRoom) {
@@ -419,7 +610,7 @@ export class RoomManager {
         const room: CapsaRoom = {
           roomId,
           mode: 'public',
-          name: `Meja Cepat #${crypto.randomInt(100, 999)}`,
+          name: `Quick Table #${crypto.randomInt(100, 999)}`,
           hostId: freshUser.id,
           config: {
             ...DEFAULT_CAPSA_CONFIG,
@@ -437,6 +628,7 @@ export class RoomManager {
               isConnected: true,
             },
           ],
+          waitingQueue: [],
           engine: null,
           processedActionIds: new Set(),
           shownThisRound: new Set(),
@@ -504,6 +696,86 @@ export class RoomManager {
       }
       this.beginRoomCountdown(room, () => this.startRoomGame(room));
       ack?.({ ok: true });
+    });
+
+    socket.on('room:invite', async (payload, ack) => {
+      try {
+        const room = this.getUserRoom(user.id);
+        if (!room) {
+          ack?.({ ok: false, error: 'You are not in a room.' });
+          return;
+        }
+        const targetId = typeof payload?.targetUserId === 'string' ? payload.targetUserId.trim() : '';
+        if (!targetId || targetId === user.id) {
+          ack?.({ ok: false, error: 'Invalid player selected.' });
+          return;
+        }
+        if (
+          room.members.some((m) => m.playerId === targetId) ||
+          room.waitingQueue.some((m) => m.playerId === targetId)
+        ) {
+          ack?.({ ok: false, error: 'Player is already in this table.' });
+          return;
+        }
+
+        const targetSockets = this.userSockets.get(targetId);
+        if (!targetSockets || targetSockets.size === 0) {
+          ack?.({ ok: false, error: 'Player is currently offline.' });
+          return;
+        }
+
+        const [senderFresh, targetUser, targetBlockedIds] = await Promise.all([
+          this.db.getUserById(user.id),
+          this.db.getUserById(targetId),
+          this.db.getBlockedIds(targetId),
+        ]);
+        if (!targetUser) {
+          ack?.({ ok: false, error: 'Player not found.' });
+          return;
+        }
+        if (targetBlockedIds.includes(user.id)) {
+          ack?.({ ok: false, error: 'Cannot invite this player.' });
+          return;
+        }
+
+        const minChips = getMinChipsForStake(room.config.baseStake);
+        if (targetUser.chips < minChips) {
+          ack?.({
+            ok: false,
+            error: `${targetUser.displayName} does not have enough chips (minimum ${minChips.toLocaleString()} required).`,
+          });
+          return;
+        }
+
+        const isGameInProgress =
+          room.countdownSeconds !== null ||
+          (room.engine !== null && room.engine.phase !== 'WAITING');
+
+        const invitePayload: RoomInvitePayload = {
+          inviteId: crypto.randomUUID(),
+          roomId: room.roomId,
+          roomName: room.name,
+          inviteCode: room.inviteCode,
+          baseStake: room.config.baseStake,
+          minChips,
+          playerCount: room.members.length,
+          maxPlayers: 4,
+          isGameInProgress,
+          fromUserId: user.id,
+          fromDisplayName: senderFresh?.displayName ?? user.displayName,
+          fromUsername: senderFresh?.username ?? user.username,
+          fromAvatar: senderFresh?.avatar ?? user.avatar,
+          timestamp: Date.now(),
+        };
+
+        for (const sid of targetSockets) {
+          this.io.to(sid).emit('room:invited', invitePayload);
+        }
+        ack?.({ ok: true });
+      } catch (err) {
+        console.error('[RoomManager] room:invite error:', err);
+        ack?.({ ok: false, error: 'Failed to send invite.' });
+      }
     });
 
     socket.on('capsa:play', (payload, ack) => {
@@ -656,13 +928,22 @@ export class RoomManager {
           return;
         }
 
+        // Promote any waiting players into open or bot seats before dealing next round!
+        await this.promoteWaitingPlayers(room);
+
         // Sync latest user chips before dealing next round
         const syncedSeats = await Promise.all(
           room.engine.seats.map(async (seat) => {
             if (seat.isBot) return seat;
             const fresh = await this.db.getUserById(seat.playerId);
             return fresh
-              ? { ...seat, chips: fresh.chips, displayName: fresh.displayName, avatar: fresh.avatar }
+              ? {
+                  ...seat,
+                  username: fresh.username,
+                  chips: fresh.chips,
+                  displayName: fresh.displayName,
+                  avatar: fresh.avatar,
+                }
               : seat;
           }),
         );
@@ -693,12 +974,14 @@ export class RoomManager {
         return;
       }
 
-      const member = room.members.find((m) => m.playerId === user.id);
+      const chatSender =
+        room.members.find((m) => m.playerId === user.id) ??
+        room.waitingQueue.find((m) => m.playerId === user.id);
       const msg: ChatMessage = {
         id: crypto.randomUUID(),
         roomId: room.roomId,
         senderId: user.id,
-        senderName: member?.displayName ?? user.displayName,
+        senderName: chatSender?.displayName ?? user.displayName,
         text: cleaned,
         isReaction: Boolean(payload.isReaction),
         timestamp: Date.now(),
@@ -721,6 +1004,19 @@ export class RoomManager {
 
       const room = this.getUserRoom(user.id);
       if (!room) return;
+
+      const waitingMember = room.waitingQueue.find((m) => m.playerId === user.id);
+      if (waitingMember) {
+        waitingMember.isConnected = false;
+        waitingMember.socketId = null;
+        waitingMember.disconnectTimer = setTimeout(() => {
+          if (waitingMember.isConnected) return;
+          const stillInRoom = this.rooms.get(room.roomId);
+          if (stillInRoom) this.removeMemberFromRoom(stillInRoom, user.id);
+        }, 30_000);
+        return;
+      }
+
       const member = room.members.find((m) => m.playerId === user.id);
       if (!member) return;
 
@@ -846,21 +1142,31 @@ export class RoomManager {
 
     if (roundResult) {
       const humanCount = room.members.filter((m) => !m.isBot).length;
-      const isMultiplayer = room.mode !== 'bot' && humanCount >= 2;
+      const isMultiplayer = humanCount >= 2;
 
       for (const s of roundResult.settlements) {
         const seat = nextState.seats[s.seatIndex];
         if (!seat || seat.isBot) continue;
         try {
-          const updated = await this.db.recordCapsaRound(seat.playerId, {
+          const rec = await this.db.recordCapsaRound(seat.playerId, {
             isMultiplayer,
             won: s.seatIndex === roundResult.winnerSeat,
+            isInstantWin: Boolean(roundResult.instantWinType),
             chipDelta: s.chipDelta,
             newChips: s.newChips,
           });
           const member = room.members.find((m) => m.playerId === seat.playerId);
-          if (updated && member?.socketId) {
-            this.io.to(member.socketId).emit('wallet:updated', { chips: updated.chips });
+          if (rec && member?.socketId) {
+            this.io.to(member.socketId).emit('wallet:updated', {
+              chips: rec.user.chips,
+              xp: rec.user.xp,
+              level: rec.user.level,
+              xpDelta: rec.xpEarned,
+              leveledUp: rec.leveledUp,
+              notice: rec.leveledUp
+                ? `LEVEL UP! You reached Lv.${rec.user.level} (+${rec.xpEarned} EXP)`
+                : undefined,
+            });
           }
         } catch (err) {
           console.error('[RoomManager] recordCapsaRound error:', err);
@@ -1065,6 +1371,14 @@ export class RoomManager {
         lastResult: null,
       } satisfies CapsaEngineState);
 
+    const waitingPlayers: WaitingPlayerSummary[] = room.waitingQueue.map((w) => ({
+      playerId: w.playerId,
+      username: w.username,
+      displayName: w.displayName,
+      avatar: w.avatar,
+      chips: w.chips,
+    }));
+
     for (const member of room.members) {
       if (member.isBot || !member.socketId) continue;
       const clientState = toCapsaClientState(
@@ -1080,9 +1394,86 @@ export class RoomManager {
         name: room.name,
         hostId: room.hostId,
         countdownSeconds: room.countdownSeconds,
+        isWaiting: false,
+        waitingPlayers,
         state: clientState,
       });
     }
+
+    for (const waiter of room.waitingQueue) {
+      if (!waiter.socketId) continue;
+      const clientState = toCapsaClientState(
+        baseState,
+        waiter.playerId,
+        room.turnDeadline,
+        room.prePlayShowDeadline,
+      );
+      this.io.to(waiter.socketId).emit('room:state', {
+        roomId: room.roomId,
+        inviteCode: room.inviteCode,
+        mode: room.mode,
+        name: room.name,
+        hostId: room.hostId,
+        countdownSeconds: room.countdownSeconds,
+        isWaiting: true,
+        waitingPlayers,
+        state: clientState,
+      });
+    }
+  }
+
+  private async promoteWaitingPlayers(room: CapsaRoom): Promise<void> {
+    if (room.waitingQueue.length === 0) return;
+    const minChips = getMinChipsForStake(room.config.baseStake);
+    const remainingQueue: RoomMember[] = [];
+
+    for (const waiter of room.waitingQueue) {
+      const fresh = await this.db.getUserById(waiter.playerId);
+      if (fresh) {
+        waiter.chips = fresh.chips;
+        waiter.displayName = fresh.displayName;
+        waiter.avatar = fresh.avatar;
+        waiter.username = fresh.username;
+      }
+
+      if (waiter.chips < minChips) {
+        if (waiter.socketId) {
+          this.io.to(waiter.socketId).emit('error:notice', {
+            message: `Not enough chips to take a seat (minimum ${minChips.toLocaleString()} chips).`,
+          });
+        }
+        remainingQueue.push(waiter);
+        continue;
+      }
+
+      if (room.members.length < 4) {
+        room.members.push(waiter);
+        continue;
+      }
+
+      const botIdx = room.members.findIndex((m) => m.isBot);
+      if (botIdx >= 0) {
+        room.members[botIdx] = waiter;
+        if (room.engine && room.engine.seats[botIdx]) {
+          const prevSeat = room.engine.seats[botIdx]!;
+          room.engine.seats[botIdx] = {
+            ...prevSeat,
+            playerId: waiter.playerId,
+            username: waiter.username,
+            displayName: waiter.displayName,
+            avatar: waiter.avatar,
+            isBot: false,
+            botDifficulty: undefined,
+            isConnected: waiter.isConnected,
+            chips: waiter.chips,
+          };
+        }
+      } else {
+        remainingQueue.push(waiter);
+      }
+    }
+
+    room.waitingQueue = remainingQueue;
   }
 
   private leaveCurrentRoom(socket: TypedSocket, userId: string): void {
@@ -1099,27 +1490,49 @@ export class RoomManager {
 
   private removeMemberFromRoom(room: CapsaRoom, userId: string): void {
     this.userRoomMap.delete(userId);
+
+    const waitingIdx = room.waitingQueue.findIndex((w) => w.playerId === userId);
+    if (waitingIdx >= 0) {
+      const removed = room.waitingQueue[waitingIdx];
+      if (removed?.disconnectTimer) clearTimeout(removed.disconnectTimer);
+      room.waitingQueue.splice(waitingIdx, 1);
+
+      const seatedHumans = room.members.filter((m) => !m.isBot);
+      if (seatedHumans.length === 0 && room.waitingQueue.length === 0) {
+        this.clearRoomTimers(room);
+        if (room.inviteCode) this.inviteIndex.delete(room.inviteCode);
+        this.rooms.delete(room.roomId);
+        return;
+      }
+      this.broadcastRoomState(room);
+      return;
+    }
+
     const member = room.members.find((m) => m.playerId === userId);
     if (member?.disconnectTimer) clearTimeout(member.disconnectTimer);
 
-    const remainingHumans = room.members.filter((m) => !m.isBot && m.playerId !== userId);
+    const remainingSeatedHumans = room.members.filter((m) => !m.isBot && m.playerId !== userId);
 
-    // Destroy room if no humans remain
-    if (remainingHumans.length === 0) {
+    if (remainingSeatedHumans.length === 0 && room.waitingQueue.length === 0) {
       this.clearRoomTimers(room);
       if (room.inviteCode) this.inviteIndex.delete(room.inviteCode);
       this.rooms.delete(room.roomId);
       return;
     }
 
+    const nextHostId = remainingSeatedHumans[0]?.playerId ?? room.waitingQueue[0]?.playerId;
+
     if (!room.engine || room.engine.phase === 'WAITING') {
       room.members = room.members.filter((m) => m.playerId !== userId);
-      if (room.hostId === userId) {
-        room.hostId = remainingHumans[0]!.playerId;
+      if (room.waitingQueue.length > 0 && room.members.length < 4) {
+        const promoted = room.waitingQueue.shift()!;
+        room.members.push(promoted);
+      }
+      if (room.hostId === userId && nextHostId) {
+        room.hostId = nextHostId;
       }
       this.broadcastRoomState(room);
     } else if (member) {
-      // Mid-game leave: turn seat into bot so remaining humans can finish
       member.isBot = true;
       member.botDifficulty = 'medium';
       member.socketId = null;
@@ -1129,8 +1542,8 @@ export class RoomManager {
         seat.botDifficulty = 'medium';
         seat.displayName = `${seat.displayName} [BOT]`;
       }
-      if (room.hostId === userId) {
-        room.hostId = remainingHumans[0]!.playerId;
+      if (room.hostId === userId && nextHostId) {
+        room.hostId = nextHostId;
       }
       this.scheduleNextAction(room);
       this.broadcastRoomState(room);

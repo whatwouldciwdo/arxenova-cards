@@ -193,8 +193,18 @@ app.post('/api/wallet/daily-bonus', async (req, res) => {
       res.status(400).json({ error: result.error });
       return;
     }
-    roomManager.notifyWalletUpdated(result.user.id, result.user.chips);
-    res.json({ user: db.toPublicProfile(result.user), added: result.added });
+    roomManager.notifyWalletUpdated(result.user.id, result.user.chips, undefined, {
+      xp: result.user.xp,
+      level: result.user.level,
+      xpDelta: result.xpEarned,
+      leveledUp: result.leveledUp,
+    });
+    res.json({
+      user: db.toPublicProfile(result.user),
+      added: result.added,
+      xpEarned: result.xpEarned,
+      leveledUp: result.leveledUp,
+    });
   } catch (err) {
     console.error('[API] daily-bonus error:', err);
     res.status(500).json({ error: 'Gagal mengklaim bonus harian.' });
@@ -224,11 +234,17 @@ app.get('/api/players/search', async (req, res) => {
     const user = await requireUser(req, res);
     if (!user) return;
     const q = typeof req.query.q === 'string' ? req.query.q : '';
-    const players = await db.searchPlayersByUsername(q, user.id, roomManager.getOnlineUserIds(), 24);
+    const players = await db.searchPlayersByUsername(
+      q,
+      user.id,
+      roomManager.getOnlineUserIds(),
+      24,
+      (uid) => roomManager.getPlayerRoomPresence(uid),
+    );
     res.json({ players });
   } catch (err) {
     console.error('[API] GET /api/players/search error:', err);
-    res.status(500).json({ error: 'Gagal mencari pemain.' });
+    res.status(500).json({ error: 'Failed to search players.' });
   }
 });
 
@@ -238,18 +254,23 @@ app.get('/api/players/:userId', async (req, res) => {
     if (!user) return;
     const targetId = String(req.params.userId || '').trim();
     if (!targetId) {
-      res.status(400).json({ error: 'ID pemain tidak valid.' });
+      res.status(400).json({ error: 'Invalid player ID.' });
       return;
     }
-    const player = await db.getPublicPlayerProfile(targetId, user.id, roomManager.getOnlineUserIds());
+    const player = await db.getPublicPlayerProfile(
+      targetId,
+      user.id,
+      roomManager.getOnlineUserIds(),
+      (uid) => roomManager.getPlayerRoomPresence(uid),
+    );
     if (!player) {
-      res.status(404).json({ error: 'Profil pemain tidak ditemukan.' });
+      res.status(404).json({ error: 'Player profile not found.' });
       return;
     }
     res.json({ player });
   } catch (err) {
     console.error('[API] GET /api/players/:userId error:', err);
-    res.status(500).json({ error: 'Gagal memuat profil pemain.' });
+    res.status(500).json({ error: 'Failed to load player profile.' });
   }
 });
 
@@ -257,11 +278,35 @@ app.get('/api/friends', async (req, res) => {
   try {
     const user = await requireUser(req, res);
     if (!user) return;
-    const friends = await db.listFriends(user.id, roomManager.getOnlineUserIds());
+    const friends = await db.listFriends(user.id, roomManager.getOnlineUserIds(), (uid) =>
+      roomManager.getPlayerRoomPresence(uid),
+    );
     res.json({ friends });
   } catch (err) {
     console.error('[API] GET /api/friends error:', err);
-    res.status(500).json({ error: 'Gagal memuat daftar teman.' });
+    res.status(500).json({ error: 'Failed to load friends list.' });
+  }
+});
+
+app.get('/api/rooms/:roomId/invite-candidates', async (req, res) => {
+  try {
+    const user = await requireUser(req, res);
+    if (!user) return;
+    const roomId = String(req.params.roomId || '').trim();
+    const result = await roomManager.getRoomInviteCandidates(roomId, user.id);
+    if (!result.ok) {
+      res.status(400).json({ error: result.error });
+      return;
+    }
+    res.json({
+      minChips: result.minChips,
+      baseStake: result.baseStake,
+      friends: result.friends,
+      lobbyPlayers: result.lobbyPlayers,
+    });
+  } catch (err) {
+    console.error('[API] GET /api/rooms/:roomId/invite-candidates error:', err);
+    res.status(500).json({ error: 'Failed to load invite candidates.' });
   }
 });
 
