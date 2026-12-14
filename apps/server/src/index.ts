@@ -403,13 +403,18 @@ if (webDistDir) {
       setHeaders: (res, filePath) => {
         if (filePath.endsWith('sw.js')) {
           res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
+          res.setHeader('Service-Worker-Allowed', '/');
         } else if (filePath.endsWith('.webmanifest')) {
           res.setHeader('Content-Type', 'application/manifest+json; charset=utf-8');
+          res.setHeader('Cache-Control', 'no-cache');
+        } else if (filePath.endsWith('index.html')) {
+          res.setHeader('Cache-Control', 'no-cache');
         }
       },
     }),
   );
   app.get(/^\/(?!api|socket\.io).*/, (_req, res) => {
+    res.setHeader('Cache-Control', 'no-cache');
     res.sendFile(path.join(webDistDir, 'index.html'));
   });
   console.log(`[Arxenova Server] Serving static web frontend from ${webDistDir}`);

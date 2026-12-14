@@ -1,3 +1,5 @@
+import { InstallPwaButton } from './InstallPwaButton';
+
 interface LandscapeGuardProps {
   lang: 'id' | 'en';
   tableTheme?: 'slate' | 'emerald';
@@ -71,6 +73,7 @@ export function LandscapeGuard({
           >
             {lang === 'id' ? 'Layar Penuh & Putar Horizontal' : 'Fullscreen & Lock Landscape'}
           </button>
+          <InstallPwaButton compact={false} variant="full" />
           {onLeaveTable && (
             <button
               type="button"

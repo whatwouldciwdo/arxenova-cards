@@ -1,11 +1,27 @@
-const CACHE_NAME = 'arxenova-cards-v1';
-const PRECACHE_URLS = ['/manifest.webmanifest', '/pwa/icon-192.png', '/pwa/icon-512.png'];
+const CACHE_NAME = 'arxenova-cards-v2';
+const PRECACHE_URLS = [
+  '/',
+  '/manifest.webmanifest',
+  '/pwa/icon-192.png',
+  '/pwa/icon-512.png',
+  '/pwa/icon-maskable-512.png',
+];
 
 self.addEventListener('install', (event) => {
   event.waitUntil(
     caches
       .open(CACHE_NAME)
-      .then((cache) => cache.addAll(PRECACHE_URLS))
+      .then((cache) =>
+        Promise.allSettled(
+          PRECACHE_URLS.map((url) =>
+            fetch(url, { cache: 'no-cache' })
+              .then((res) => {
+                if (res.ok) return cache.put(url, res);
+              })
+              .catch(() => {}),
+          ),
+        ),
+      )
       .then(() => self.skipWaiting()),
   );
 });
@@ -44,7 +60,32 @@ self.addEventListener('fetch', (event) => {
           }
           return res;
         })
-        .catch(() => caches.match('/')),
+        .catch(async () => {
+          const cached = await caches.match('/');
+          return (
+            cached ||
+            new Response('Offline — buka kembali Arxenova Cards saat tersambung internet.', {
+              status: 503,
+              headers: { 'Content-Type': 'text/html; charset=utf-8' },
+            })
+          );
+        }),
+    );
+    return;
+  }
+
+  // Network-first for manifest so manifest updates propagate immediately
+  if (url.pathname === '/manifest.webmanifest') {
+    event.respondWith(
+      fetch(request)
+        .then((res) => {
+          if (res.ok) {
+            const copy = res.clone();
+            caches.open(CACHE_NAME).then((cache) => cache.put(request, copy)).catch(() => {});
+          }
+          return res;
+        })
+        .catch(async () => (await caches.match(request)) || Response.error()),
     );
     return;
   }
@@ -66,7 +107,7 @@ self.addEventListener('fetch', (event) => {
             }
             return res;
           })
-          .catch(() => cached);
+          .catch(() => cached || Response.error());
         return cached || networkFetch;
       }),
     );

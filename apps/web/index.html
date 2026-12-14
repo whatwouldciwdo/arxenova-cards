@@ -11,6 +11,20 @@
     <link rel="icon" type="image/png" sizes="32x32" href="/pwa/favicon-32.png" />
     <link rel="apple-touch-icon" sizes="180x180" href="/pwa/apple-touch-icon.png" />
     <link rel="manifest" href="/manifest.webmanifest" />
+    <script>
+      window.__arxenovaInstallPrompt = null;
+      window.__arxenovaPwaInstalled = false;
+      window.addEventListener('beforeinstallprompt', function (e) {
+        e.preventDefault();
+        window.__arxenovaInstallPrompt = e;
+        window.dispatchEvent(new Event('arxenova:pwa-prompt'));
+      });
+      window.addEventListener('appinstalled', function () {
+        window.__arxenovaInstallPrompt = null;
+        window.__arxenovaPwaInstalled = true;
+        window.dispatchEvent(new Event('arxenova:pwa-installed'));
+      });
+    </script>
     <title>Arxenova Cards | Capsa Banting &amp; Texas Hold'em</title>
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />

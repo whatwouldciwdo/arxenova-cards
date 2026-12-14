@@ -89,11 +89,14 @@ export function CapsaTable() {
 
   const [isDealing, setIsDealing] = useState(false);
   const lastDealtRoundRef = useRef<number>(0);
+  const dealTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   // Flying chips settlement animation before Round Result modal opens
   const [chipFlightResult, setChipFlightResult] = useState<CapsaRoundResult | null>(null);
   const [showRoundModal, setShowRoundModal] = useState(false);
   const lastResultRoundRef = useRef<number>(0);
+  const roundModalTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const clearFlightTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   // Multiplayer Report & Block UI state
   const [playerMenuSeatIdx, setPlayerMenuSeatIdx] = useState<number | null>(null);
@@ -113,6 +116,37 @@ export function CapsaTable() {
 
   const state = activeRoom?.state;
 
+  // Clear animation timers cleanly on unmount (and reset refs for React StrictMode remounts)
+  useEffect(() => {
+    return () => {
+      if (dealTimerRef.current) {
+        clearTimeout(dealTimerRef.current);
+        dealTimerRef.current = null;
+      }
+      if (roundModalTimerRef.current) {
+        clearTimeout(roundModalTimerRef.current);
+        roundModalTimerRef.current = null;
+      }
+      if (clearFlightTimerRef.current) {
+        clearTimeout(clearFlightTimerRef.current);
+        clearFlightTimerRef.current = null;
+      }
+      lastDealtRoundRef.current = 0;
+      lastResultRoundRef.current = 0;
+    };
+  }, []);
+
+  // Reset per-room animation refs if switching rooms without unmounting
+  useEffect(() => {
+    lastDealtRoundRef.current = 0;
+    lastResultRoundRef.current = 0;
+    if (dealTimerRef.current) {
+      clearTimeout(dealTimerRef.current);
+      dealTimerRef.current = null;
+    }
+    setIsDealing(false);
+  }, [activeRoom?.roomId]);
+
   // Trigger flying chips animation at ROUND_END before showing summary modal
   useEffect(() => {
     if (!state) return;
@@ -120,22 +154,28 @@ export function CapsaTable() {
       const roundNo = state.lastResult.roundNumber;
       if (roundNo !== lastResultRoundRef.current) {
         lastResultRoundRef.current = roundNo;
+        if (roundModalTimerRef.current) clearTimeout(roundModalTimerRef.current);
+        if (clearFlightTimerRef.current) clearTimeout(clearFlightTimerRef.current);
         setChipFlightResult(state.lastResult);
         setShowRoundModal(false);
-        const modalTimer = setTimeout(() => {
+        roundModalTimerRef.current = setTimeout(() => {
+          roundModalTimerRef.current = null;
           setShowRoundModal(true);
         }, 1150);
-        const clearFlightTimer = setTimeout(() => {
+        clearFlightTimerRef.current = setTimeout(() => {
+          clearFlightTimerRef.current = null;
           setChipFlightResult(null);
         }, 1450);
-        return () => {
-          clearTimeout(modalTimer);
-          clearTimeout(clearFlightTimer);
-        };
-      } else {
-        setShowRoundModal(true);
       }
     } else {
+      if (roundModalTimerRef.current) {
+        clearTimeout(roundModalTimerRef.current);
+        roundModalTimerRef.current = null;
+      }
+      if (clearFlightTimerRef.current) {
+        clearTimeout(clearFlightTimerRef.current);
+        clearFlightTimerRef.current = null;
+      }
       setShowRoundModal(false);
       setChipFlightResult(null);
       if (state.phase === 'WAITING') {
@@ -144,7 +184,9 @@ export function CapsaTable() {
     }
   }, [state?.phase, state?.lastResult]);
 
-  // Trigger dealing animation & reset custom groups on each new round
+  // Trigger dealing animation & reset custom groups on each new round.
+  // NOTE: Timer is stored in dealTimerRef (not cancelled by effect cleanup) so
+  // PRE_PLAY_SHOW -> PLAYING transitions never abort setIsDealing(false).
   useEffect(() => {
     if (!state) return;
     if (
@@ -154,16 +196,44 @@ export function CapsaTable() {
       lastDealtRoundRef.current = state.roundNumber;
       setCustomGroups([]);
       setOpenShowOffSeats({});
-      setIsDealing(true);
-      const timer = setTimeout(() => setIsDealing(false), 2350);
-      return () => clearTimeout(timer);
+      if (dealTimerRef.current) clearTimeout(dealTimerRef.current);
+      if (state.tablePlay) {
+        setIsDealing(false);
+        dealTimerRef.current = null;
+      } else {
+        setIsDealing(true);
+        dealTimerRef.current = setTimeout(() => {
+          dealTimerRef.current = null;
+          setIsDealing(false);
+        }, 1500);
+      }
+      return;
     }
-    if (state.phase === 'WAITING') {
-      lastDealtRoundRef.current = 0;
-      setCustomGroups([]);
-      setOpenShowOffSeats({});
+
+    if (state.phase === 'WAITING' || state.phase === 'ROUND_END') {
+      if (dealTimerRef.current) {
+        clearTimeout(dealTimerRef.current);
+        dealTimerRef.current = null;
+      }
+      setIsDealing(false);
+      if (state.phase === 'WAITING') {
+        lastDealtRoundRef.current = 0;
+        setCustomGroups([]);
+        setOpenShowOffSeats({});
+      }
     }
   }, [state?.phase, state?.roundNumber]);
+
+  // End dealing animation immediately once any card is played onto the table
+  useEffect(() => {
+    if (state?.tablePlay && isDealing) {
+      if (dealTimerRef.current) {
+        clearTimeout(dealTimerRef.current);
+        dealTimerRef.current = null;
+      }
+      setIsDealing(false);
+    }
+  }, [state?.tablePlay, isDealing]);
 
   useEffect(() => {
     if (state?.myPendingShowDecision && state.myShowableOptions.length > 0) {
@@ -729,7 +799,10 @@ export function CapsaTable() {
             )}
 
             {/* Dealing Animation Overlay */}
-            {isDealing && !isCountingDown && <DealingOverlay />}
+            {isDealing &&
+              !isCountingDown &&
+              !state.tablePlay &&
+              !state.myPendingShowDecision && <DealingOverlay />}
 
             {/* Big Combo Burst Callout */}
             {comboBanner && (
@@ -2067,7 +2140,7 @@ function DealingOverlay() {
 
   const packets = Array.from({ length: 16 }, (_, idx) => {
     const v = vectors[idx % 4]!;
-    return { id: idx, delay: idx * 105, ...v };
+    return { id: idx, delay: idx * 55, ...v };
   });
 
   return (
@@ -2075,8 +2148,10 @@ function DealingOverlay() {
       className="pointer-events-none absolute inset-0 z-20 flex items-center justify-center"
       aria-hidden="true"
     >
-      <div className="relative w-10 h-14 sm:w-12 sm:h-16 rounded-lg bg-[#394660] border-2 border-[#74c0fc] shadow-lg flex items-center justify-center">
-        <span className="text-[#74c0fc] text-base font-black">♠</span>
+      <div className="relative w-10 h-14 sm:w-12 sm:h-16 flex items-center justify-center">
+        <div className="animate-deal-deck absolute inset-0 rounded-lg bg-[#394660] border-2 border-[#74c0fc] shadow-lg flex items-center justify-center">
+          <span className="text-[#74c0fc] text-base font-black">♠</span>
+        </div>
         {packets.map((pkt) => (
           <div
             key={pkt.id}
