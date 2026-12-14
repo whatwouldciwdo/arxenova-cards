@@ -1,0 +1,455 @@
+import { create } from 'zustand';
+import { io, Socket } from 'socket.io-client';
+import type {
+  BotDifficulty,
+  CapsaClientState,
+  CapsaConfig,
+  CardId,
+  CardsShownEventData,
+  ChatMessage,
+  ClientToServerEvents,
+  RoomMode,
+  ServerToClientEvents,
+  ShowCardCategory,
+  UserProfile,
+} from '@arxenova/engine';
+import { api } from '../lib/api';
+import { Lang } from '../lib/i18n';
+import { sound } from '../lib/sound';
+
+type TypedClientSocket = Socket<ServerToClientEvents, ClientToServerEvents>;
+
+export interface ActiveRoom {
+  roomId: string;
+  inviteCode?: string;
+  mode: RoomMode;
+  name: string;
+  hostId: string;
+  countdownSeconds?: number | null;
+  state: CapsaClientState;
+}
+
+interface AppState {
+  token: string | null;
+  user: UserProfile | null;
+  authLoading: boolean;
+  socket: TypedClientSocket | null;
+  socketConnected: boolean;
+  activeRoom: ActiveRoom | null;
+  chatMessages: ChatMessage[];
+  shownCardsEvent: CardsShownEventData | null;
+  shownCategoriesThisRound: ShowCardCategory[];
+  toast: string | null;
+  lang: Lang;
+  soundEnabled: boolean;
+  fourColorDeck: boolean;
+  tableTheme: 'slate' | 'emerald';
+  cardStyle: 'modern' | 'classic';
+
+  setLang: (lang: Lang) => void;
+  toggleSound: () => void;
+  toggleFourColorDeck: () => void;
+  toggleTableTheme: () => void;
+  toggleCardStyle: () => void;
+  showToast: (msg: string) => void;
+  clearToast: () => void;
+  dismissShownCards: () => void;
+
+  hydrateAuth: () => Promise<void>;
+  setSession: (token: string, user: UserProfile) => void;
+  logout: () => void;
+  refreshUser: () => Promise<void>;
+
+  connectSocket: (token: string) => void;
+  createRoom: (opts: {
+    mode: RoomMode;
+    name?: string;
+    botDifficulty?: BotDifficulty;
+    config?: Partial<CapsaConfig>;
+  }) => Promise<void>;
+  joinRoom: (opts: { roomId?: string; inviteCode?: string }) => Promise<void>;
+  quickMatch: (baseStake?: number) => Promise<void>;
+  fillBots: (difficulty?: BotDifficulty) => Promise<void>;
+  startRoom: () => Promise<void>;
+  leaveRoom: () => Promise<void>;
+  playCards: (cards: CardId[]) => Promise<{ ok: boolean; error?: string }>;
+  passTurn: () => Promise<{ ok: boolean; error?: string }>;
+  showSpecialCards: (category: ShowCardCategory) => Promise<{ ok: boolean; error?: string }>;
+  submitPrePlayDecision: (
+    show: boolean,
+    category?: ShowCardCategory,
+  ) => Promise<{ ok: boolean; error?: string }>;
+  nextRound: () => Promise<void>;
+  sendChat: (text: string, isReaction?: boolean) => Promise<void>;
+}
+
+const TOKEN_KEY = 'arxenova_token';
+
+export const useAppStore = create<AppState>((set, get) => ({
+  token: localStorage.getItem(TOKEN_KEY),
+  user: null,
+  authLoading: true,
+  socket: null,
+  socketConnected: false,
+  activeRoom: null,
+  chatMessages: [],
+  shownCardsEvent: null,
+  shownCategoriesThisRound: [],
+  toast: null,
+  lang: 'id',
+  soundEnabled: true,
+  fourColorDeck: true,
+  tableTheme: 'slate',
+  cardStyle: 'modern',
+
+  setLang: (lang) => {
+    document.documentElement.lang = lang;
+    set({ lang });
+  },
+
+  toggleSound: () => {
+    const next = !get().soundEnabled;
+    sound.enabled = next;
+    set({ soundEnabled: next });
+  },
+
+  toggleFourColorDeck: () => set({ fourColorDeck: !get().fourColorDeck }),
+
+  toggleTableTheme: () =>
+    set((s) => ({ tableTheme: s.tableTheme === 'slate' ? 'emerald' : 'slate' })),
+
+  toggleCardStyle: () =>
+    set((s) => ({ cardStyle: s.cardStyle === 'modern' ? 'classic' : 'modern' })),
+
+  showToast: (msg) => {
+    set({ toast: msg });
+    setTimeout(() => {
+      if (get().toast === msg) set({ toast: null });
+    }, 3500);
+  },
+
+  clearToast: () => set({ toast: null }),
+
+  dismissShownCards: () => set({ shownCardsEvent: null }),
+
+  hydrateAuth: async () => {
+    const token = get().token;
+    if (!token) {
+      set({ authLoading: false });
+      return;
+    }
+    try {
+      const { user } = await api.getMe(token);
+      set({ user, authLoading: false });
+      get().connectSocket(token);
+    } catch {
+      localStorage.removeItem(TOKEN_KEY);
+      set({ token: null, user: null, authLoading: false });
+    }
+  },
+
+  setSession: (token, user) => {
+    localStorage.setItem(TOKEN_KEY, token);
+    set({ token, user, authLoading: false });
+    get().connectSocket(token);
+  },
+
+  logout: () => {
+    get().socket?.disconnect();
+    localStorage.removeItem(TOKEN_KEY);
+    set({
+      token: null,
+      user: null,
+      socket: null,
+      socketConnected: false,
+      activeRoom: null,
+      chatMessages: [],
+      shownCardsEvent: null,
+      shownCategoriesThisRound: [],
+    });
+  },
+
+  refreshUser: async () => {
+    const token = get().token;
+    if (!token) return;
+    try {
+      const { user } = await api.getMe(token);
+      set({ user });
+    } catch {
+      // ignore transient error
+    }
+  },
+
+  connectSocket: (token) => {
+    const existing = get().socket;
+    if (existing) {
+      existing.disconnect();
+    }
+
+    const socketUrl = import.meta.env.VITE_SOCKET_URL || undefined;
+    const socket: TypedClientSocket = io(socketUrl, {
+      auth: { token },
+      transports: ['websocket', 'polling'],
+    });
+
+    socket.on('connect', () => set({ socketConnected: true }));
+    socket.on('disconnect', () => set({ socketConnected: false }));
+
+    socket.on('room:state', (payload) => {
+      const prevRoom = get().activeRoom;
+      const prevVersion = prevRoom?.state.version ?? -1;
+      const prevRound = prevRoom?.state.roundNumber ?? 0;
+      const prevPlayKey = prevRoom?.state.tablePlay
+        ? `${prevRoom.state.tablePlay.seatIndex}:${prevRoom.state.tablePlay.combo.cards.join(',')}`
+        : null;
+
+      const nextPlayKey = payload.state.tablePlay
+        ? `${payload.state.tablePlay.seatIndex}:${payload.state.tablePlay.combo.cards.join(',')}`
+        : null;
+
+      const isNewRound =
+        payload.state.roundNumber > prevRound &&
+        (payload.state.phase === 'PRE_PLAY_SHOW' || payload.state.phase === 'PLAYING');
+
+      // Detect if any seat (human or bot) just passed
+      const someoneJustPassed =
+        prevRoom &&
+        payload.state.version > prevVersion &&
+        payload.state.seats.some((seat, idx) => {
+          const prevSeat = prevRoom.state.seats[idx];
+          return prevSeat && !prevSeat.hasPassed && seat.hasPassed;
+        });
+
+      if (isNewRound) {
+        if (prevRoom?.countdownSeconds) {
+          sound.play('countdown_go');
+        }
+        sound.play('deal');
+        set({ shownCategoriesThisRound: [], shownCardsEvent: null });
+      } else if (
+        payload.state.version > prevVersion &&
+        payload.state.tablePlay &&
+        nextPlayKey !== prevPlayKey
+      ) {
+        sound.playCombo(payload.state.tablePlay.combo.type);
+      } else if (someoneJustPassed) {
+        sound.playPass();
+      }
+
+      set({ activeRoom: payload });
+    });
+
+    socket.on('room:event', (ev) => {
+      if (ev.name === 'round_result') {
+        sound.playWin();
+        void get().refreshUser();
+      } else if (ev.name === 'table_reset') {
+        sound.play('table_reset');
+        get().showToast(
+          get().lang === 'id' ? 'Meja bersih! Kontrol bebas.' : 'Table cleared! Free lead.',
+        );
+      } else if (ev.name === 'countdown_tick') {
+        const data = ev.data as { seconds?: number };
+        if (typeof data.seconds === 'number') {
+          sound.playCountdown(data.seconds);
+        }
+      } else if (ev.name === 'cards_shown') {
+        const data = ev.data as CardsShownEventData;
+        sound.play('show_card');
+        set({ shownCardsEvent: data });
+        setTimeout(() => {
+          if (get().shownCardsEvent?.timestamp === data.timestamp) {
+            set({ shownCardsEvent: null });
+          }
+        }, 2200);
+      }
+    });
+
+    socket.on('chat:message', (msg) => {
+      set((s) => ({ chatMessages: [...s.chatMessages.slice(-49), msg] }));
+    });
+
+    socket.on('wallet:updated', ({ chips }) => {
+      set((s) => (s.user ? { user: { ...s.user, chips } } : s));
+    });
+
+    socket.on('error:notice', ({ message }) => {
+      get().showToast(message);
+    });
+
+    set({ socket });
+  },
+
+  createRoom: async (opts) => {
+    const socket = get().socket;
+    if (!socket) throw new Error('Koneksi server belum siap.');
+    await new Promise<void>((resolve, reject) => {
+      socket.emit(
+        'room:create',
+        {
+          gameType: 'capsa',
+          mode: opts.mode,
+          name: opts.name,
+          botDifficulty: opts.botDifficulty,
+          config: opts.config,
+        },
+        (res) => {
+          if (res.ok) {
+            set({ chatMessages: [], shownCardsEvent: null, shownCategoriesThisRound: [] });
+            resolve();
+          } else {
+            reject(new Error(res.error));
+          }
+        },
+      );
+    });
+  },
+
+  joinRoom: async (opts) => {
+    const socket = get().socket;
+    if (!socket) throw new Error('Koneksi server belum siap.');
+    await new Promise<void>((resolve, reject) => {
+      socket.emit('room:join', opts, (res) => {
+        if (res.ok) {
+          set({ chatMessages: [], shownCardsEvent: null, shownCategoriesThisRound: [] });
+          resolve();
+        } else {
+          reject(new Error(res.error));
+        }
+      });
+    });
+  },
+
+  quickMatch: async (baseStake) => {
+    const socket = get().socket;
+    if (!socket) throw new Error('Koneksi server belum siap.');
+    await new Promise<void>((resolve, reject) => {
+      socket.emit('room:quick_match', { gameType: 'capsa', baseStake }, (res) => {
+        if (res.ok) {
+          set({ chatMessages: [], shownCardsEvent: null, shownCategoriesThisRound: [] });
+          resolve();
+        } else {
+          reject(new Error(res.error));
+        }
+      });
+    });
+  },
+
+  fillBots: async (difficulty = 'medium') => {
+    const socket = get().socket;
+    if (!socket) return;
+    await new Promise<void>((resolve) => {
+      socket.emit('room:fill_bots', { botDifficulty: difficulty }, () => resolve());
+    });
+  },
+
+  startRoom: async () => {
+    const socket = get().socket;
+    if (!socket) return;
+    await new Promise<void>((resolve, reject) => {
+      socket.emit('room:start', (res) => {
+        if (res.ok) resolve();
+        else reject(new Error(res.error || 'Gagal memulai permainan.'));
+      });
+    });
+  },
+
+  leaveRoom: async () => {
+    const socket = get().socket;
+    if (socket) {
+      await new Promise<void>((resolve) => {
+        socket.emit('room:leave', () => resolve());
+      });
+    }
+    set({
+      activeRoom: null,
+      chatMessages: [],
+      shownCardsEvent: null,
+      shownCategoriesThisRound: [],
+    });
+    void get().refreshUser();
+  },
+
+  playCards: async (cards) => {
+    const socket = get().socket;
+    const room = get().activeRoom;
+    if (!socket || !room) return { ok: false, error: 'Tidak terhubung ke meja.' };
+    return new Promise((resolve) => {
+      socket.emit(
+        'capsa:play',
+        {
+          actionId: crypto.randomUUID(),
+          version: room.state.version,
+          cards,
+        },
+        (res) => {
+          if (!res.ok && res.error) get().showToast(res.error);
+          resolve(res);
+        },
+      );
+    });
+  },
+
+  passTurn: async () => {
+    const socket = get().socket;
+    const room = get().activeRoom;
+    if (!socket || !room) return { ok: false, error: 'Tidak terhubung ke meja.' };
+    return new Promise((resolve) => {
+      socket.emit(
+        'capsa:pass',
+        {
+          actionId: crypto.randomUUID(),
+          version: room.state.version,
+        },
+        (res) => {
+          if (!res.ok && res.error) get().showToast(res.error);
+          resolve(res);
+        },
+      );
+    });
+  },
+
+  showSpecialCards: async (category) => {
+    const socket = get().socket;
+    if (!socket) return { ok: false, error: 'Tidak terhubung ke server.' };
+    return new Promise((resolve) => {
+      socket.emit('capsa:show_cards', { category }, (res) => {
+        if (res.ok) {
+          set((s) => ({
+            shownCategoriesThisRound: [...s.shownCategoriesThisRound, category],
+          }));
+        } else if (res.error) {
+          get().showToast(res.error);
+        }
+        resolve(res);
+      });
+    });
+  },
+
+  submitPrePlayDecision: async (show, category) => {
+    const socket = get().socket;
+    if (!socket) return { ok: false, error: 'Tidak terhubung ke server.' };
+    return new Promise((resolve) => {
+      socket.emit('capsa:pre_play_decision', { show, category }, (res) => {
+        if (!res.ok && res.error) get().showToast(res.error);
+        resolve(res);
+      });
+    });
+  },
+
+  nextRound: async () => {
+    const socket = get().socket;
+    if (!socket) return;
+    await new Promise<void>((resolve) => {
+      socket.emit('capsa:next_round', () => resolve());
+    });
+  },
+
+  sendChat: async (text, isReaction = false) => {
+    const socket = get().socket;
+    if (!socket) return;
+    await new Promise<void>((resolve) => {
+      socket.emit('chat:send', { text, isReaction }, () => resolve());
+    });
+  },
+}));

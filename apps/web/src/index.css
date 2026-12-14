@@ -1,0 +1,418 @@
+@import "tailwindcss";
+
+@layer base {
+  body {
+    font-family: 'Plus Jakarta Sans', system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+    background-color: #0e1413;
+    color: #f5f2ea;
+  }
+
+  button:not(:disabled),
+  a[href],
+  select:not(:disabled),
+  summary,
+  label[for],
+  input[type='checkbox']:not(:disabled),
+  input[type='radio']:not(:disabled) {
+    cursor: pointer;
+  }
+
+  button:disabled,
+  select:disabled,
+  input:disabled {
+    cursor: not-allowed;
+  }
+
+  :focus-visible {
+    outline: 2px solid #e5b85c;
+    outline-offset: 2px;
+  }
+}
+
+.felt-surface {
+  background: radial-gradient(ellipse at 50% 42%, #195d47 0%, #104132 58%, #0a2a20 100%);
+}
+
+/* Modern Slate-Blue Sculpted Table Theme (Reference UI) */
+.slate-room-bg {
+  background: radial-gradient(ellipse at 50% 18%, #637390 0%, #485670 48%, #343f54 100%);
+}
+
+.slate-table-rail {
+  background: linear-gradient(180deg, #5d6c88 0%, #48556f 52%, #3b465d 100%);
+  box-shadow:
+    0 20px 48px rgba(14, 20, 34, 0.55),
+    inset 0 2px 2px rgba(255, 255, 255, 0.26),
+    inset 0 -3px 6px rgba(18, 25, 38, 0.45);
+}
+
+.slate-table-felt {
+  background: radial-gradient(ellipse at 50% 44%, #495773 0%, #3b4760 66%, #313c52 100%);
+  box-shadow:
+    inset 0 10px 26px rgba(16, 22, 36, 0.58),
+    inset 0 -2px 6px rgba(255, 255, 255, 0.08);
+}
+
+/* Emerald Sculpted Table Variant */
+.emerald-room-bg {
+  background: radial-gradient(ellipse at 50% 20%, #174c3b 0%, #0e3328 52%, #081e17 100%);
+}
+
+.emerald-table-rail {
+  background: linear-gradient(180deg, #27624e 0%, #194838 55%, #113428 100%);
+  box-shadow:
+    0 20px 48px rgba(5, 16, 12, 0.6),
+    inset 0 2px 2px rgba(229, 184, 92, 0.3),
+    inset 0 -3px 6px rgba(4, 14, 10, 0.55);
+}
+
+.emerald-table-felt {
+  background: radial-gradient(ellipse at 50% 44%, #1a614a 0%, #114434 65%, #0b2f23 100%);
+  box-shadow:
+    inset 0 10px 26px rgba(4, 18, 13, 0.62),
+    inset 0 -2px 6px rgba(255, 255, 255, 0.08);
+}
+
+/* Sculpted Soft-Neumorphic Controls */
+.sculpt-btn {
+  background: linear-gradient(145deg, rgba(114, 130, 160, 0.58), rgba(66, 78, 103, 0.72));
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  box-shadow:
+    0 6px 16px rgba(15, 22, 36, 0.38),
+    inset 0 1px 1px rgba(255, 255, 255, 0.25);
+  transition: transform 120ms ease, filter 120ms ease;
+}
+.sculpt-btn:hover:not(:disabled) {
+  filter: brightness(1.1);
+}
+.sculpt-btn:active:not(:disabled) {
+  transform: scale(0.95);
+}
+
+.sculpt-btn-pink {
+  background: linear-gradient(135deg, #f3709c 0%, #d4447c 100%);
+  border: 1px solid rgba(255, 214, 229, 0.4);
+  box-shadow:
+    0 8px 18px rgba(190, 48, 104, 0.38),
+    inset 0 1.5px 2px rgba(255, 255, 255, 0.45);
+  transition: transform 120ms ease, filter 120ms ease;
+}
+.sculpt-btn-pink:hover:not(:disabled) {
+  filter: brightness(1.08);
+}
+.sculpt-btn-pink:active:not(:disabled) {
+  transform: scale(0.95);
+}
+
+.sculpt-btn-cyan {
+  background: linear-gradient(135deg, #63e6be 0%, #50b8f7 100%);
+  border: 1px solid rgba(220, 252, 255, 0.55);
+  box-shadow:
+    0 8px 20px rgba(56, 178, 224, 0.38),
+    inset 0 1.5px 2px rgba(255, 255, 255, 0.55);
+  transition: transform 120ms ease, filter 120ms ease;
+}
+.sculpt-btn-cyan:hover:not(:disabled) {
+  filter: brightness(1.07);
+}
+.sculpt-btn-cyan:active:not(:disabled) {
+  transform: scale(0.95);
+}
+
+.glass-panel {
+  background: rgba(68, 82, 108, 0.66);
+  backdrop-filter: blur(14px);
+  border: 1px solid rgba(255, 255, 255, 0.17);
+  box-shadow:
+    0 16px 36px rgba(14, 20, 34, 0.42),
+    inset 0 1px 1px rgba(255, 255, 255, 0.22);
+}
+
+.sculpt-input {
+  background: rgba(31, 39, 56, 0.78);
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  box-shadow:
+    inset 0 3px 8px rgba(12, 18, 30, 0.48),
+    0 1px 0 rgba(255, 255, 255, 0.08);
+  color: #f1f5ff;
+  transition: border-color 140ms ease, box-shadow 140ms ease;
+}
+.sculpt-input::placeholder {
+  color: rgba(203, 216, 240, 0.5);
+}
+.sculpt-input:focus {
+  outline: none;
+  border-color: #63e6be;
+  box-shadow:
+    inset 0 3px 8px rgba(12, 18, 30, 0.48),
+    0 0 0 2px rgba(99, 230, 190, 0.35);
+}
+
+.sculpt-btn-gold {
+  background: linear-gradient(135deg, #f6d57a 0%, #d4a24c 100%);
+  border: 1px solid rgba(255, 246, 214, 0.55);
+  box-shadow:
+    0 8px 18px rgba(168, 118, 32, 0.36),
+    inset 0 1.5px 2px rgba(255, 255, 255, 0.55);
+  transition: transform 120ms ease, filter 120ms ease;
+}
+.sculpt-btn-gold:hover:not(:disabled) {
+  filter: brightness(1.06);
+}
+.sculpt-btn-gold:active:not(:disabled) {
+  transform: scale(0.95);
+}
+
+.sculpt-orb {
+  background: linear-gradient(155deg, rgba(110, 126, 158, 0.58) 0%, rgba(58, 69, 92, 0.78) 100%);
+  border: 1.5px solid rgba(255, 255, 255, 0.22);
+  box-shadow:
+    0 14px 28px rgba(14, 20, 34, 0.45),
+    inset 0 2px 3px rgba(255, 255, 255, 0.26),
+    inset 0 -3px 8px rgba(18, 26, 40, 0.42);
+}
+
+@keyframes toastSlideIn {
+  0% {
+    opacity: 0;
+    transform: translateX(24px) scale(0.94);
+  }
+  100% {
+    opacity: 1;
+    transform: translateX(0) scale(1);
+  }
+}
+
+.animate-toast-in {
+  animation: toastSlideIn 220ms cubic-bezier(0.22, 1, 0.36, 1) forwards;
+}
+
+/* Dark-Slate Playing Card Face */
+.card-face-modern {
+  background: linear-gradient(160deg, rgba(101, 118, 152, 0.94) 0%, rgba(72, 86, 114, 0.98) 100%);
+  box-shadow:
+    0 6px 14px rgba(14, 20, 34, 0.42),
+    inset 0 1px 1px rgba(255, 255, 255, 0.25);
+}
+
+/* Safe-area padding for notched phones in landscape */
+.safe-area-x {
+  padding-left: max(0.5rem, env(safe-area-inset-left));
+  padding-right: max(0.5rem, env(safe-area-inset-right));
+}
+
+.safe-area-b {
+  padding-bottom: max(0.35rem, env(safe-area-inset-bottom));
+}
+
+/* Subtle scrollbar hiding for compact mobile combo hint lists & hands */
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
+}
+.no-scrollbar {
+  -ms-overflow-style: none;
+  scrollbar-width: none;
+}
+
+@keyframes rotatePhoneHint {
+  0%, 15% {
+    transform: rotate(0deg);
+  }
+  45%, 75% {
+    transform: rotate(-90deg);
+  }
+  100% {
+    transform: rotate(0deg);
+  }
+}
+
+.animate-rotate-phone {
+  animation: rotatePhoneHint 2.2s ease-in-out infinite;
+}
+
+/* Directional Card Throw Animations ("Melempar Kartu") */
+@keyframes throwFromBottom {
+  0% {
+    opacity: 0;
+    transform: translateY(115px) scale(1.16) rotate(-5deg);
+  }
+  68% {
+    opacity: 1;
+    transform: translateY(-6px) scale(1.03) rotate(1deg);
+  }
+  100% {
+    opacity: 1;
+    transform: translateY(0) scale(1) rotate(0deg);
+  }
+}
+
+@keyframes throwFromTop {
+  0% {
+    opacity: 0;
+    transform: translateY(-105px) scale(0.86) rotate(5deg);
+  }
+  70% {
+    opacity: 1;
+    transform: translateY(5px) scale(1.03) rotate(-1deg);
+  }
+  100% {
+    opacity: 1;
+    transform: translateY(0) scale(1) rotate(0deg);
+  }
+}
+
+@keyframes throwFromLeft {
+  0% {
+    opacity: 0;
+    transform: translateX(-140px) translateY(12px) scale(0.9) rotate(-12deg);
+  }
+  70% {
+    opacity: 1;
+    transform: translateX(6px) scale(1.03) rotate(1.5deg);
+  }
+  100% {
+    opacity: 1;
+    transform: translateX(0) scale(1) rotate(0deg);
+  }
+}
+
+@keyframes throwFromRight {
+  0% {
+    opacity: 0;
+    transform: translateX(140px) translateY(12px) scale(0.9) rotate(12deg);
+  }
+  70% {
+    opacity: 1;
+    transform: translateX(-6px) scale(1.03) rotate(-1.5deg);
+  }
+  100% {
+    opacity: 1;
+    transform: translateX(0) scale(1) rotate(0deg);
+  }
+}
+
+.throw-from-bottom {
+  animation: throwFromBottom 260ms cubic-bezier(0.22, 1, 0.36, 1) forwards;
+}
+
+.throw-from-top {
+  animation: throwFromTop 260ms cubic-bezier(0.22, 1, 0.36, 1) forwards;
+}
+
+.throw-from-left {
+  animation: throwFromLeft 260ms cubic-bezier(0.22, 1, 0.36, 1) forwards;
+}
+
+.throw-from-right {
+  animation: throwFromRight 260ms cubic-bezier(0.22, 1, 0.36, 1) forwards;
+}
+
+/* Dealing Animation ("Membagikan Kartu") */
+@keyframes dealCardFly {
+  0% {
+    opacity: 0;
+    transform: translate(0, 0) scale(0.55) rotate(0deg);
+  }
+  20% {
+    opacity: 1;
+  }
+  100% {
+    opacity: 0;
+    transform: translate(var(--deal-tx, 0px), var(--deal-ty, 120px)) scale(0.9) rotate(var(--deal-rot, 10deg));
+  }
+}
+
+.animate-deal-fly {
+  animation: dealCardFly 420ms cubic-bezier(0.2, 0.8, 0.25, 1) forwards;
+}
+
+@keyframes handDealIn {
+  0% {
+    opacity: 0;
+    transform: translateY(-48px) scale(0.75) rotate(-8deg);
+  }
+  100% {
+    opacity: 1;
+    transform: translateY(0) scale(1) rotate(0deg);
+  }
+}
+
+.animate-hand-deal {
+  opacity: 0;
+  animation: handDealIn 280ms cubic-bezier(0.22, 1, 0.36, 1) forwards;
+}
+
+/* Combo Callout & Show Card Spotlight */
+@keyframes comboBurst {
+  0% {
+    opacity: 0;
+    transform: scale(0.75) translateY(8px);
+  }
+  20% {
+    opacity: 1;
+    transform: scale(1.06) translateY(0);
+  }
+  82% {
+    opacity: 1;
+    transform: scale(1) translateY(0);
+  }
+  100% {
+    opacity: 0;
+    transform: scale(0.95) translateY(-6px);
+  }
+}
+
+.animate-combo-burst {
+  animation: comboBurst 1.6s cubic-bezier(0.22, 1, 0.36, 1) forwards;
+}
+
+@keyframes showReveal {
+  0% {
+    opacity: 0;
+    transform: scale(0.88) translateY(10px);
+  }
+  100% {
+    opacity: 1;
+    transform: scale(1) translateY(0);
+  }
+}
+
+.animate-show-reveal {
+  animation: showReveal 240ms cubic-bezier(0.22, 1, 0.36, 1) forwards;
+}
+
+@keyframes countdownPop {
+  0% {
+    opacity: 0;
+    transform: scale(1.45);
+  }
+  45% {
+    opacity: 1;
+    transform: scale(0.95);
+  }
+  100% {
+    opacity: 1;
+    transform: scale(1);
+  }
+}
+
+.animate-countdown-pop {
+  animation: countdownPop 340ms cubic-bezier(0.22, 1, 0.36, 1) forwards;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .throw-from-bottom,
+  .throw-from-top,
+  .throw-from-left,
+  .throw-from-right,
+  .animate-deal-fly,
+  .animate-hand-deal,
+  .animate-combo-burst,
+  .animate-show-reveal,
+  .animate-countdown-pop,
+  .animate-rotate-phone,
+  .animate-toast-in {
+    animation: none;
+    opacity: 1;
+  }
+}

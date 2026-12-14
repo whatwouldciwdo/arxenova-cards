@@ -1,0 +1,21 @@
+{
+  "name": "arxenova-card-games",
+  "version": "0.1.0",
+  "private": true,
+  "workspaces": [
+    "packages/*",
+    "apps/*"
+  ],
+  "scripts": {
+    "dev": "concurrently -n SERVER,WEB -c blue,green \"npm run dev -w @arxenova/server\" \"npm run dev -w @arxenova/web\"",
+    "dev:server": "npm run dev -w @arxenova/server",
+    "dev:web": "npm run dev -w @arxenova/web",
+    "build": "npm run build -w @arxenova/engine && npm run build -w @arxenova/server && npm run build -w @arxenova/web",
+    "test": "npm run test -w @arxenova/engine",
+    "typecheck": "npm run typecheck -w @arxenova/engine && npm run typecheck -w @arxenova/server && npm run typecheck -w @arxenova/web"
+  },
+  "devDependencies": {
+    "concurrently": "^9.1.2",
+    "typescript": "^5.8.2"
+  }
+}

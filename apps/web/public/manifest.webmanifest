@@ -1,0 +1,10 @@
+{
+  "name": "Arxenova Cards — Capsa Banting & Poker",
+  "short_name": "Arxenova Cards",
+  "start_url": "/",
+  "display": "standalone",
+  "orientation": "landscape",
+  "background_color": "#343f54",
+  "theme_color": "#3b4760",
+  "description": "Platform game kartu web Capsa Banting (Big Two) dengan chip virtual."
+}

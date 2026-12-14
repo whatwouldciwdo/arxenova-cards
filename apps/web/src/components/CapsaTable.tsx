@@ -1,0 +1,1751 @@
+import { CSSProperties, FormEvent, useEffect, useMemo, useRef, useState } from 'react';
+import {
+  CapsaComboType,
+  CardId,
+  evaluateCombo,
+  getHintCombo,
+  scanHandCombos,
+  ShowCardCategory,
+  ShowOffRecord,
+  sortCapsaCardsByRank,
+  sortCapsaCardsBySuit,
+} from '@arxenova/engine';
+import { copy } from '../lib/i18n';
+import { useViewportMode } from '../lib/useViewportMode';
+import { useAppStore } from '../store/useAppStore';
+import { PlayingCard } from './PlayingCard';
+import { TurnGauge } from './TurnGauge';
+
+const QUICK_REACTIONS = ['Mantap!', 'Aduh!', 'Banting!', 'GG!'];
+
+const BIG_COMBO_TYPES = new Set<CapsaComboType>([
+  'TRIPLE',
+  'STRAIGHT',
+  'FLUSH',
+  'FULL_HOUSE',
+  'FOUR_OF_A_KIND',
+  'STRAIGHT_FLUSH',
+  'ROYAL_FLUSH',
+  'JOKER',
+]);
+
+type SortMode = 'rank' | 'suit';
+
+export function CapsaTable() {
+  const {
+    user,
+    activeRoom,
+    chatMessages,
+    shownCardsEvent,
+    lang,
+    soundEnabled,
+    fourColorDeck,
+    tableTheme,
+    cardStyle,
+    toggleSound,
+    toggleFourColorDeck,
+    toggleTableTheme,
+    toggleCardStyle,
+    playCards,
+    passTurn,
+    submitPrePlayDecision,
+    nextRound,
+    fillBots,
+    startRoom,
+    leaveRoom,
+    sendChat,
+    showToast,
+  } = useAppStore();
+
+  const viewport = useViewportMode();
+  const compact = viewport.isCompactLandscape;
+  const isSlate = tableTheme === 'slate';
+
+  const t = copy[lang];
+  const [selected, setSelected] = useState<CardId[]>([]);
+  const [sortMode, setSortMode] = useState<SortMode>('rank');
+  const [customGroups, setCustomGroups] = useState<CardId[][]>([]);
+  const [comboCycleIdx, setComboCycleIdx] = useState<Record<string, number>>({});
+  const [menuOpen, setMenuOpen] = useState(false);
+  const [comboPanelOpen, setComboPanelOpen] = useState(true);
+  const [chatOpen, setChatOpen] = useState(false);
+  const [chatInput, setChatInput] = useState('');
+  const [submitting, setSubmitting] = useState(false);
+
+  const [chosenShowCategory, setChosenShowCategory] = useState<ShowCardCategory | null>(null);
+  const [openShowOffSeats, setOpenShowOffSeats] = useState<Record<number, boolean>>({});
+
+  const [isDealing, setIsDealing] = useState(false);
+  const lastDealtRoundRef = useRef<number>(0);
+
+  const [comboBanner, setComboBanner] = useState<{
+    key: string;
+    label: string;
+    tier: CapsaComboType;
+  } | null>(null);
+  const lastPlayKeyRef = useRef<string | null>(null);
+
+  const state = activeRoom?.state;
+
+  // Trigger dealing animation & reset custom groups on each new round
+  useEffect(() => {
+    if (!state) return;
+    if (
+      (state.phase === 'PRE_PLAY_SHOW' || state.phase === 'PLAYING') &&
+      state.roundNumber > lastDealtRoundRef.current
+    ) {
+      lastDealtRoundRef.current = state.roundNumber;
+      setCustomGroups([]);
+      setOpenShowOffSeats({});
+      setIsDealing(true);
+      const timer = setTimeout(() => setIsDealing(false), 1050);
+      return () => clearTimeout(timer);
+    }
+    if (state.phase === 'WAITING') {
+      lastDealtRoundRef.current = 0;
+      setCustomGroups([]);
+      setOpenShowOffSeats({});
+    }
+  }, [state?.phase, state?.roundNumber]);
+
+  useEffect(() => {
+    if (state?.myPendingShowDecision && state.myShowableOptions.length > 0) {
+      setChosenShowCategory(state.myShowableOptions[0]!.category);
+    } else {
+      setChosenShowCategory(null);
+    }
+  }, [state?.myPendingShowDecision, state?.roundNumber]);
+
+  useEffect(() => {
+    function onKeyDown(e: KeyboardEvent) {
+      if (e.key === 'Escape') {
+        setMenuOpen(false);
+        setChatOpen(false);
+      }
+    }
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, []);
+
+  // Trigger dramatic combo banner ONLY on a new play (NEVER on Pass!)
+  useEffect(() => {
+    if (!state?.tablePlay) return;
+    const playKey = `${state.roundNumber}:${state.tablePlay.seatIndex}:${state.tablePlay.combo.cards.join(',')}`;
+    if (playKey === lastPlayKeyRef.current) return;
+    lastPlayKeyRef.current = playKey;
+
+    if (BIG_COMBO_TYPES.has(state.tablePlay.combo.type)) {
+      setComboBanner({
+        key: playKey,
+        label: formatComboLabel(state.tablePlay.combo.type).toUpperCase(),
+        tier: state.tablePlay.combo.type,
+      });
+      const timer = setTimeout(() => {
+        setComboBanner((curr) => (curr?.key === playKey ? null : curr));
+      }, 1500);
+      return () => clearTimeout(timer);
+    }
+  }, [state?.roundNumber, state?.tablePlay]);
+
+  useEffect(() => {
+    if (!state) return;
+    const handSet = new Set(state.myHand);
+    setSelected((prev) => prev.filter((c) => handSet.has(c)));
+    setCustomGroups((prev) =>
+      prev
+        .map((grp) => grp.filter((c) => handSet.has(c)))
+        .filter((grp) => grp.length > 0),
+    );
+  }, [state?.myHand]);
+
+  const { groupedCardSet, ungroupedSortedHand } = useMemo(() => {
+    if (!state) return { groupedCardSet: new Set<CardId>(), ungroupedSortedHand: [] as CardId[] };
+    const inGroup = new Set<CardId>(customGroups.flat());
+    const ungrouped = state.myHand.filter((c) => !inGroup.has(c));
+    const sorted =
+      sortMode === 'rank'
+        ? sortCapsaCardsByRank(ungrouped)
+        : sortCapsaCardsBySuit(ungrouped);
+    return { groupedCardSet: inGroup, ungroupedSortedHand: sorted };
+  }, [state?.myHand, customGroups, sortMode]);
+
+  const scannedCombos = useMemo(() => {
+    if (!state || state.phase !== 'PLAYING') return [];
+    return scanHandCombos(state.myHand, state.tablePlay?.combo ?? null, state.mustInclude3D);
+  }, [state?.myHand, state?.tablePlay, state?.mustInclude3D, state?.phase]);
+
+  const selectedCombo = useMemo(() => {
+    if (selected.length === 0) return null;
+    return evaluateCombo(selected);
+  }, [selected]);
+
+  if (!activeRoom || !state || !user) return null;
+
+  const mySeatIdx = state.mySeatIndex ?? 0;
+  const countdownSeconds = activeRoom.countdownSeconds ?? null;
+  const isCountingDown = countdownSeconds !== null && countdownSeconds > 0;
+  const isMyTurn = state.phase === 'PLAYING' && state.currentTurnSeat === mySeatIdx;
+  const canPass = isMyTurn && state.tablePlay !== null;
+  const isHost = activeRoom.hostId === user.id;
+
+  const showOffBySeat = new Map(state.showOffs.map((s) => [s.seatIndex, s]));
+
+  const getRelativeSeat = (offset: number) => {
+    if (state.seats.length <= offset) return null;
+    const idx = (mySeatIdx + offset) % state.seats.length;
+    return state.seats[idx] ?? null;
+  };
+
+  // Counter-clockwise seat mapping (New Big2): Bottom (me) -> Right (+1) -> Top (+2) -> Left (+3)
+  const seatRight = state.seats.length === 4 ? getRelativeSeat(1) : state.seats[1] ?? null;
+  const seatTop = state.seats.length === 4 ? getRelativeSeat(2) : state.seats[2] ?? null;
+  const seatLeft = state.seats.length === 4 ? getRelativeSeat(3) : state.seats[3] ?? null;
+  const mySeat = state.seats[mySeatIdx] ?? null;
+
+  const throwDirectionClass = (() => {
+    if (!state.tablePlay) return '';
+    const rel = (state.tablePlay.seatIndex - mySeatIdx + 4) % 4;
+    if (rel === 0) return 'throw-from-bottom';
+    if (rel === 1) return 'throw-from-right';
+    if (rel === 2) return 'throw-from-top';
+    return 'throw-from-left';
+  })();
+
+  const tablePlayRenderKey = state.tablePlay
+    ? `${state.roundNumber}-${state.tablePlay.seatIndex}-${state.tablePlay.combo.cards.join('-')}`
+    : 'empty';
+
+  const canGroupSelected = selected.length >= 1 && selected.length <= 5;
+  const hasSelectedInGroup = selected.some((c) => groupedCardSet.has(c));
+
+  const myShowOff = showOffBySeat.get(mySeatIdx) ?? null;
+  const isMyShowOffExpanded =
+    Boolean(myShowOff) &&
+    (Boolean(openShowOffSeats[mySeatIdx]) || shownCardsEvent?.seatIndex === mySeatIdx);
+
+  function toggleCard(cardId: CardId) {
+    setSelected((prev) =>
+      prev.includes(cardId) ? prev.filter((c) => c !== cardId) : [...prev, cardId],
+    );
+  }
+
+  function handleCreateManualGroup() {
+    if (selected.length === 0 || selected.length > 5) {
+      showToast(
+        lang === 'id'
+          ? 'Pilih 1 sampai 5 kartu untuk dijadikan grup.'
+          : 'Select 1 to 5 cards to group.',
+      );
+      return;
+    }
+    const selSet = new Set(selected);
+    const orderedGroup = sortCapsaCardsByRank(selected);
+    setCustomGroups((prev) => {
+      const cleaned = prev
+        .map((grp) => grp.filter((c) => !selSet.has(c)))
+        .filter((grp) => grp.length > 0);
+      return [...cleaned, orderedGroup];
+    });
+    setSelected([]);
+  }
+
+  function handleUngroupSelected() {
+    const selSet = new Set(selected);
+    setCustomGroups((prev) =>
+      prev
+        .map((grp) => grp.filter((c) => !selSet.has(c)))
+        .filter((grp) => grp.length > 0),
+    );
+    setSelected([]);
+  }
+
+  function handleUngroupIndex(groupIdx: number) {
+    setCustomGroups((prev) => prev.filter((_, idx) => idx !== groupIdx));
+  }
+
+  function handleSelectComboChip(type: CapsaComboType) {
+    const group = scannedCombos.find((g) => g.type === type);
+    if (!group) return;
+    const pool = isMyTurn && group.playableCombos.length > 0 ? group.playableCombos : group.combos;
+    if (pool.length === 0) return;
+
+    const nextIdx = ((comboCycleIdx[type] ?? -1) + 1) % pool.length;
+    setComboCycleIdx((prev) => ({ ...prev, [type]: nextIdx }));
+    setSelected(pool[nextIdx]!.cards);
+  }
+
+  function toggleSeatShowOff(seatIndex: number) {
+    setOpenShowOffSeats((prev) => ({ ...prev, [seatIndex]: !prev[seatIndex] }));
+  }
+
+  async function handlePlay() {
+    if (!isMyTurn || selected.length === 0 || submitting) return;
+    setSubmitting(true);
+    try {
+      const res = await playCards(selected);
+      if (res.ok) setSelected([]);
+    } finally {
+      setSubmitting(false);
+    }
+  }
+
+  async function handlePass() {
+    if (!canPass || submitting) return;
+    setSubmitting(true);
+    try {
+      await passTurn();
+      setSelected([]);
+    } finally {
+      setSubmitting(false);
+    }
+  }
+
+  function handleHint() {
+    if (!state || !isMyTurn) return;
+    const hint = getHintCombo(state.myHand, state.tablePlay?.combo ?? null, state.mustInclude3D);
+    if (!hint) {
+      showToast(
+        lang === 'id'
+          ? 'Tidak ada kombinasi yang bisa mengalahkan. Tekan Pass.'
+          : 'No beating combo available. Press Pass.',
+      );
+      return;
+    }
+    setSelected(hint.cards);
+  }
+
+  async function handlePrePlayShow(show: boolean) {
+    setSubmitting(true);
+    try {
+      await submitPrePlayDecision(show, show ? (chosenShowCategory ?? undefined) : undefined);
+    } finally {
+      setSubmitting(false);
+    }
+  }
+
+  async function handleCopyInvite() {
+    if (!activeRoom?.inviteCode) return;
+    try {
+      await navigator.clipboard.writeText(activeRoom.inviteCode);
+      showToast(`Kode ${activeRoom.inviteCode} disalin!`);
+    } catch {
+      showToast(`Kode room: ${activeRoom.inviteCode}`);
+    }
+  }
+
+  async function handleChatSubmit(e: FormEvent) {
+    e.preventDefault();
+    if (!chatInput.trim()) return;
+    await sendChat(chatInput.trim(), false);
+    setChatInput('');
+  }
+
+  return (
+    <div
+      className={`h-[100dvh] max-h-[100dvh] w-full overflow-hidden relative flex flex-col justify-between select-none text-[#f1f5ff] ${
+        isSlate ? 'slate-room-bg' : 'emerald-room-bg'
+      }`}
+    >
+      {/* TOP-LEFT FLOATING SCULPTED CLUSTER (Reference UI: Menu, Home, Combo Hints Toggle) */}
+      <div
+        className={`fixed z-30 flex items-center gap-1.5 ${
+          compact ? 'top-2 left-2.5' : 'top-4 left-4 gap-2'
+        }`}
+      >
+        <button
+          type="button"
+          onClick={() => setMenuOpen((o) => !o)}
+          aria-label="Pengaturan Meja"
+          aria-expanded={menuOpen}
+          className={`sculpt-btn rounded-full flex items-center justify-center text-[#eef3ff] ${
+            compact ? 'w-9 h-9' : 'w-11 h-11'
+          }`}
+        >
+          <svg
+            width={compact ? 16 : 19}
+            height={compact ? 16 : 19}
+            viewBox="0 0 24 24"
+            fill="none"
+            stroke="currentColor"
+            strokeWidth="2.4"
+            strokeLinecap="round"
+            aria-hidden="true"
+          >
+            <line x1="4" y1="7" x2="20" y2="7" />
+            <line x1="4" y1="12" x2="20" y2="12" />
+            <line x1="4" y1="17" x2="15" y2="17" />
+          </svg>
+        </button>
+
+        <button
+          type="button"
+          onClick={() => void leaveRoom()}
+          aria-label={t.leaveTable}
+          title={t.leaveTable}
+          className={`sculpt-btn rounded-full flex items-center justify-center text-[#eef3ff] ${
+            compact ? 'w-9 h-9' : 'w-11 h-11'
+          }`}
+        >
+          <svg
+            width={compact ? 16 : 19}
+            height={compact ? 16 : 19}
+            viewBox="0 0 24 24"
+            fill="none"
+            stroke="currentColor"
+            strokeWidth="2.2"
+            strokeLinecap="round"
+            strokeLinejoin="round"
+            aria-hidden="true"
+          >
+            <path d="M3 10.5L12 3l9 7.5" />
+            <path d="M5 10v10h14V10" />
+          </svg>
+        </button>
+
+        {state.phase === 'PLAYING' && scannedCombos.length > 0 && (
+          <button
+            type="button"
+            onClick={() => setComboPanelOpen((o) => !o)}
+            aria-label="Toggle Panel Petunjuk Combo"
+            title="Petunjuk Combo"
+            className={`sculpt-btn relative rounded-full flex items-center justify-center text-[#eef3ff] ${
+              compact ? 'w-9 h-9' : 'w-11 h-11'
+            } ${comboPanelOpen ? 'ring-2 ring-[#63e6be]/80' : ''}`}
+          >
+            <span className={compact ? 'text-xs font-black' : 'text-sm font-black'}>♠</span>
+            <span className="absolute -top-1 -right-1 min-w-[16px] h-4 px-1 rounded-full bg-[#63e6be] text-[#0f2033] text-[9px] font-black flex items-center justify-center">
+              {scannedCombos.length}
+            </span>
+          </button>
+        )}
+      </div>
+
+      {/* FLOATING SETTINGS MENU POPOVER (Top-Left) */}
+      {menuOpen && (
+        <div
+          role="dialog"
+          aria-label="Menu Pengaturan Meja"
+          className={`fixed z-40 glass-panel rounded-2xl p-3 space-y-2 w-56 ${
+            compact ? 'top-12 left-2.5' : 'top-16 left-4'
+          }`}
+        >
+          <div className="flex items-center justify-between text-xs font-bold text-[#dbe6ff] pb-1 border-b border-white/15">
+            <span>Pengaturan Meja</span>
+            <button
+              type="button"
+              onClick={() => setMenuOpen(false)}
+              className="text-white/70 hover:text-white px-1"
+            >
+              ✕
+            </button>
+          </div>
+
+          <button
+            type="button"
+            onClick={toggleTableTheme}
+            className="w-full min-h-[34px] px-3 rounded-xl bg-white/10 hover:bg-white/15 text-xs font-semibold flex items-center justify-between"
+          >
+            <span>Tema Meja</span>
+            <span className="text-[#74c0fc] font-bold">
+              {isSlate ? 'Slate Modern' : 'Emerald'}
+            </span>
+          </button>
+
+          <button
+            type="button"
+            onClick={toggleCardStyle}
+            className="w-full min-h-[34px] px-3 rounded-xl bg-white/10 hover:bg-white/15 text-xs font-semibold flex items-center justify-between"
+          >
+            <span>Gaya Kartu</span>
+            <span className="text-[#63e6be] font-bold">
+              {cardStyle === 'modern' ? 'Dark 4-Warna' : 'Putih Klasik'}
+            </span>
+          </button>
+
+          {cardStyle === 'classic' && (
+            <button
+              type="button"
+              onClick={toggleFourColorDeck}
+              className="w-full min-h-[34px] px-3 rounded-xl bg-white/10 hover:bg-white/15 text-xs font-semibold flex items-center justify-between"
+            >
+              <span>4-Color Klasik</span>
+              <span className="font-bold">{fourColorDeck ? 'ON' : 'OFF'}</span>
+            </button>
+          )}
+
+          <button
+            type="button"
+            onClick={toggleSound}
+            className="w-full min-h-[34px] px-3 rounded-xl bg-white/10 hover:bg-white/15 text-xs font-semibold flex items-center justify-between"
+          >
+            <span>Suara (SFX)</span>
+            <span className="font-bold text-[#ffe399]">{soundEnabled ? 'ON' : 'OFF'}</span>
+          </button>
+
+          {compact && (
+            <button
+              type="button"
+              onClick={() =>
+                void (viewport.isFullscreen
+                  ? viewport.exitFullscreen()
+                  : viewport.enterLandscapeFullscreen())
+              }
+              className="w-full min-h-[34px] px-3 rounded-xl bg-white/10 hover:bg-white/15 text-xs font-semibold flex items-center justify-between"
+            >
+              <span>Layar Penuh</span>
+              <span className="font-bold">{viewport.isFullscreen ? 'Keluar' : 'Aktifkan'}</span>
+            </button>
+          )}
+
+          {activeRoom.inviteCode && (
+            <button
+              type="button"
+              onClick={() => void handleCopyInvite()}
+              className="w-full min-h-[34px] px-3 rounded-xl bg-[#63e6be]/20 border border-[#63e6be]/50 text-xs font-mono font-bold text-[#a9f5dc]"
+            >
+              Salin Kode: {activeRoom.inviteCode}
+            </button>
+          )}
+        </div>
+      )}
+
+      {/* TOP-RIGHT COMPACT ROOM STATUS / INVITE PILL */}
+      <div
+        className={`fixed z-20 flex items-center gap-1.5 ${
+          compact ? 'top-2 right-2.5' : 'top-4 right-4'
+        }`}
+      >
+        {activeRoom.inviteCode && (
+          <button
+            type="button"
+            onClick={() => void handleCopyInvite()}
+            className={`sculpt-btn rounded-full font-mono font-bold text-[#74c0fc] ${
+              compact ? 'px-2.5 py-1 text-[10px]' : 'px-3.5 py-1.5 text-xs'
+            }`}
+          >
+            {activeRoom.inviteCode}
+          </button>
+        )}
+        <div
+          className={`rounded-full bg-[#242d40]/70 border border-white/15 font-bold text-[#dbe6ff] ${
+            compact ? 'px-2.5 py-1 text-[10px]' : 'px-3.5 py-1.5 text-xs'
+          }`}
+        >
+          <span>{state.roundNumber > 0 ? `R${state.roundNumber}` : 'Lobi'}</span>
+          <span className="mx-1.5 opacity-45">•</span>
+          <span className="text-[#63e6be]">{formatShortChips(state.config.baseStake)}</span>
+        </div>
+      </div>
+
+      {/* FLOATING LEFT GLASS COMBO HINTS PANEL (Reference UI: translucent card on left!) */}
+      {state.phase === 'PLAYING' && scannedCombos.length > 0 && comboPanelOpen && (
+        <aside
+          aria-label="Petunjuk Kombinasi di Tangan"
+          className={`fixed z-30 glass-panel rounded-2xl flex flex-col no-scrollbar overflow-y-auto ${
+            compact
+              ? 'left-2 bottom-[62px] w-[108px] max-h-[116px] p-1.5 gap-1'
+              : 'left-4 top-[44%] -translate-y-1/2 w-40 max-h-[260px] p-2.5 gap-1.5'
+          }`}
+        >
+          <div className="flex items-center justify-between px-1">
+            <span className="text-[9px] font-extrabold uppercase tracking-wider text-[#cfe0ff]">
+              {lang === 'id' ? 'Combo' : 'Combos'}
+            </span>
+            <button
+              type="button"
+              onClick={() => setComboPanelOpen(false)}
+              className="text-[10px] text-white/60 hover:text-white leading-none"
+              aria-label="Sembunyikan Petunjuk Combo"
+            >
+              ✕
+            </button>
+          </div>
+          {scannedCombos.map((group) => {
+            const canBeatNow = isMyTurn && group.playableCombos.length > 0;
+            const count = canBeatNow ? group.playableCombos.length : group.combos.length;
+            return (
+              <button
+                key={group.type}
+                type="button"
+                onClick={() => handleSelectComboChip(group.type)}
+                className={`rounded-lg font-bold border text-left flex items-center justify-between gap-1 transition-all shrink-0 ${
+                  compact ? 'min-h-[24px] px-2 text-[10px]' : 'min-h-[32px] px-2.5 text-xs'
+                } ${
+                  group.type === 'JOKER'
+                    ? 'bg-[#7f1d1d]/85 border-[#ffe399] text-[#fef08a]'
+                    : canBeatNow
+                      ? 'bg-[#63e6be]/25 border-[#63e6be] text-[#d3fff1] shadow-sm'
+                      : 'bg-[#2a3449]/65 border-white/12 text-[#d2ddf5] hover:bg-[#36435e]/80'
+                }`}
+              >
+                <span className="truncate">{formatComboLabel(group.type)}</span>
+                <span className="opacity-80 tabular-nums shrink-0">({count})</span>
+              </button>
+            );
+          })}
+        </aside>
+      )}
+
+      {/* MAIN SCULPTED OVAL TABLE STAGE — Wide & Spacious on Mobile Landscape and Desktop */}
+      <main
+        className={`flex-1 min-h-0 relative flex items-center justify-center safe-area-x ${
+          compact ? 'pt-5 pb-1 px-5' : 'pt-10 pb-2 px-8 sm:px-14'
+        }`}
+      >
+        {/* Sculpted Oval Outer Rail */}
+        <div
+          className={`relative w-full h-full flex items-center justify-center ${
+            isSlate ? 'slate-table-rail' : 'emerald-table-rail'
+          } ${
+            compact
+              ? 'max-w-[94vw] rounded-[104px] p-2.5'
+              : 'max-w-[1280px] max-h-[640px] rounded-[260px] p-4 sm:p-6'
+          }`}
+        >
+          {/* Recessed Matte Inner Felt */}
+          <div
+            className={`relative w-full h-full flex flex-col items-center justify-center text-center ${
+              isSlate ? 'slate-table-felt' : 'emerald-table-felt'
+            } ${compact ? 'rounded-[94px] px-8 py-2' : 'rounded-[238px] px-14 py-6'}`}
+          >
+            {/* Subtle Center Table Label (like "TOTAL POT: 5000" in ref) */}
+            <p
+              className={`absolute top-2.5 left-1/2 -translate-x-1/2 font-bold uppercase tracking-widest text-white/55 pointer-events-none whitespace-nowrap ${
+                compact ? 'text-[9px]' : 'text-[11px]'
+              }`}
+            >
+              {activeRoom.name}
+              {state.config.jokerEnabled ? ' • JOKER' : ''}
+            </p>
+
+            {/* Pre-Game 5-4-3-2-1 Countdown Overlay */}
+            {isCountingDown && (
+              <PreGameCountdownOverlay seconds={countdownSeconds} lang={lang} compact={compact} />
+            )}
+
+            {/* Dealing Animation Overlay */}
+            {isDealing && !isCountingDown && <DealingOverlay />}
+
+            {/* Big Combo Burst Callout */}
+            {comboBanner && (
+              <div
+                key={comboBanner.key}
+                className={`pointer-events-none absolute left-1/2 -translate-x-1/2 z-30 animate-combo-burst ${
+                  compact ? 'top-4' : 'top-7'
+                }`}
+              >
+                <span
+                  className={`inline-block rounded-full font-black tracking-wider shadow-xl border ${
+                    compact ? 'px-3 py-0.5 text-[10px]' : 'px-4 py-1.5 text-xs sm:text-sm'
+                  } ${
+                    comboBanner.tier === 'JOKER'
+                      ? 'bg-[#7f1d1d] text-[#fef08a] border-[#facc15]'
+                      : comboBanner.tier === 'ROYAL_FLUSH' || comboBanner.tier === 'STRAIGHT_FLUSH'
+                        ? 'bg-gradient-to-r from-[#63e6be] to-[#50b8f7] text-[#0e1f33] border-white/60'
+                        : comboBanner.tier === 'FOUR_OF_A_KIND'
+                          ? 'bg-[#d4447c] text-white border-[#ffc9de]'
+                          : 'bg-[#283348]/95 text-[#74c0fc] border-[#74c0fc]/70'
+                  }`}
+                >
+                  {comboBanner.label}!
+                </span>
+              </div>
+            )}
+
+            {/* Center Content: WAITING / PRE_PLAY_SHOW / PLAYED CARDS / FREE LEAD */}
+            {state.phase === 'WAITING' ? (
+              <div className={compact ? 'space-y-1.5' : 'space-y-3'}>
+                <p className={`font-extrabold text-[#f1f5ff] ${compact ? 'text-xs' : 'text-base'}`}>
+                  {t.waitingPlayers} ({state.seats.length}/4)
+                </p>
+                {isHost ? (
+                  <div className="flex items-center justify-center gap-2">
+                    {state.seats.length < 4 && (
+                      <button
+                        type="button"
+                        disabled={isCountingDown}
+                        onClick={() => void fillBots('medium')}
+                        className={`sculpt-btn rounded-full font-bold text-[#eef3ff] disabled:opacity-40 ${
+                          compact ? 'min-h-[30px] px-3 text-[10px]' : 'min-h-[40px] px-4 text-xs'
+                        }`}
+                      >
+                        {t.fillBots}
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      data-sfx="enter_game"
+                      disabled={isCountingDown}
+                      onClick={() => void startRoom()}
+                      className={`sculpt-btn-cyan rounded-full font-black text-[#0f2033] disabled:opacity-40 ${
+                        compact ? 'min-h-[30px] px-4 text-[10px]' : 'min-h-[40px] px-5 text-xs'
+                      }`}
+                    >
+                      {t.startGame}
+                    </button>
+                  </div>
+                ) : (
+                  <p className="text-[11px] text-white/65">Menunggu host memulai...</p>
+                )}
+              </div>
+            ) : state.phase === 'PRE_PLAY_SHOW' ? (
+              state.myPendingShowDecision && state.myShowableOptions.length > 0 ? (
+                /* Transparent compact Show Off ×2 glass prompt right inside the oval */
+                <div
+                  role="dialog"
+                  aria-label="Pilihan Show Off"
+                  className={`w-full glass-panel rounded-2xl animate-show-reveal max-h-full overflow-y-auto no-scrollbar ${
+                    compact ? 'max-w-[270px] p-2 space-y-1' : 'max-w-sm p-3.5 space-y-2.5'
+                  }`}
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-[11px] font-black uppercase tracking-wider text-[#ffe399]">
+                      Show Off ×2?
+                    </span>
+                    <span className="text-[10px] text-[#d3e2ff]">Menang ×2 • Kalah ×2</span>
+                  </div>
+
+                  {state.prePlayShowDeadline && (
+                    <TurnGauge
+                      deadline={state.prePlayShowDeadline}
+                      totalMs={state.config.prePlayShowTimeoutMs}
+                      variant="bar"
+                    />
+                  )}
+
+                  {state.myShowableOptions.length > 1 && (
+                    <div className="flex flex-wrap justify-center gap-1">
+                      {state.myShowableOptions.map((opt) => (
+                        <button
+                          key={opt.category}
+                          type="button"
+                          onClick={() => setChosenShowCategory(opt.category)}
+                          className={`px-2 py-0.5 rounded-full text-[10px] font-bold border ${
+                            chosenShowCategory === opt.category
+                              ? 'bg-[#63e6be] border-white text-[#0f2033]'
+                              : 'bg-white/10 border-white/20 text-[#e4ecff]'
+                          }`}
+                        >
+                          {opt.label}
+                        </button>
+                      ))}
+                    </div>
+                  )}
+
+                  {(() => {
+                    const activeOpt =
+                      state.myShowableOptions.find((o) => o.category === chosenShowCategory) ??
+                      state.myShowableOptions[0]!;
+                    return (
+                      <div className="flex items-center justify-center gap-1">
+                        {activeOpt.cards.map((cid) => (
+                          <PlayingCard
+                            key={cid}
+                            cardId={cid}
+                            size={compact ? 'xs' : 'sm'}
+                            cardStyle={cardStyle}
+                            fourColor={fourColorDeck}
+                          />
+                        ))}
+                      </div>
+                    );
+                  })()}
+
+                  <div className="grid grid-cols-2 gap-1.5">
+                    <button
+                      type="button"
+                      disabled={submitting}
+                      onClick={() => void handlePrePlayShow(false)}
+                      className={`sculpt-btn rounded-full font-bold text-[#eef3ff] ${
+                        compact ? 'min-h-[28px] text-[10px]' : 'min-h-[36px] text-xs'
+                      }`}
+                    >
+                      Jangan
+                    </button>
+                    <button
+                      type="button"
+                      data-sfx="none"
+                      disabled={submitting}
+                      onClick={() => void handlePrePlayShow(true)}
+                      className={`sculpt-btn-cyan rounded-full font-black text-[#0f2033] ${
+                        compact ? 'min-h-[28px] text-[10px]' : 'min-h-[36px] text-xs'
+                      }`}
+                    >
+                      Tunjukkan ×2
+                    </button>
+                  </div>
+                </div>
+              ) : (
+                <div className="space-y-1.5 max-w-xs w-full">
+                  <p className="text-xs font-bold text-[#a5d8ff]">
+                    {lang === 'id' ? 'Menunggu pilihan Show Off ×2...' : 'Waiting for Show Off ×2...'}
+                  </p>
+                  {state.prePlayShowDeadline && (
+                    <TurnGauge
+                      deadline={state.prePlayShowDeadline}
+                      totalMs={state.config.prePlayShowTimeoutMs}
+                      variant="bar"
+                    />
+                  )}
+                </div>
+              )
+            ) : state.tablePlay ? (
+              <div className="flex flex-col items-center gap-1">
+                <div
+                  className={`flex items-center gap-1.5 font-bold text-[#74c0fc] ${
+                    compact ? 'text-[10px]' : 'text-xs'
+                  }`}
+                >
+                  <span>{formatComboLabel(state.tablePlay.combo.type)}</span>
+                  <span className="text-white/60 font-normal">
+                    • {state.seats[state.tablePlay.seatIndex]?.displayName}
+                  </span>
+                </div>
+                <div
+                  key={tablePlayRenderKey}
+                  className={`flex items-center justify-center ${
+                    compact ? 'gap-1' : 'gap-1.5 sm:gap-2'
+                  } ${throwDirectionClass}`}
+                >
+                  {state.tablePlay.combo.cards.map((cid) => (
+                    <PlayingCard
+                      key={cid}
+                      cardId={cid}
+                      size={compact ? (state.tablePlay!.combo.cards.length >= 5 ? 'xs' : 'sm') : 'md'}
+                      cardStyle={cardStyle}
+                      fourColor={fourColorDeck}
+                    />
+                  ))}
+                </div>
+              </div>
+            ) : (
+              <div className="space-y-0.5">
+                <p className={`font-bold text-[#e6eeff] ${compact ? 'text-xs' : 'text-sm'}`}>
+                  {state.mustInclude3D
+                    ? lang === 'id'
+                      ? 'Ronde 1: Wajib awali 3♦'
+                      : 'Round 1: Must include 3♦'
+                    : lang === 'id'
+                      ? 'Meja Kosong • Bebas Main'
+                      : 'Free Lead'}
+                </p>
+                <p className={compact ? 'text-[10px] text-white/60' : 'text-xs text-white/60'}>
+                  {isMyTurn
+                    ? t.yourTurn
+                    : `Giliran ${state.seats[state.currentTurnSeat]?.displayName ?? ''}`}
+                </p>
+              </div>
+            )}
+          </div>
+
+          {/* RIM-PERCHED SEAT ORBS (Top, Right, Left — Counter-Clockwise!) */}
+          {/* Top Seat perched on upper rail */}
+          <div
+            className={`absolute left-1/2 -translate-x-1/2 z-20 ${
+              compact ? '-top-4' : '-top-7'
+            }`}
+          >
+            {seatTop ? (
+              <SeatOrb
+                seat={seatTop}
+                compact={compact}
+                position="top"
+                isActive={state.phase === 'PLAYING' && state.currentTurnSeat === seatTop.seatIndex}
+                turnDeadline={
+                  state.phase === 'PLAYING' && state.currentTurnSeat === seatTop.seatIndex
+                    ? state.turnDeadline
+                    : null
+                }
+                turnTimeoutMs={state.config.turnTimeoutMs}
+                showOff={showOffBySeat.get(seatTop.seatIndex) ?? null}
+                showOffOpen={
+                  Boolean(openShowOffSeats[seatTop.seatIndex]) ||
+                  shownCardsEvent?.seatIndex === seatTop.seatIndex
+                }
+                cardStyle={cardStyle}
+                fourColor={fourColorDeck}
+                onToggleShowOff={() => toggleSeatShowOff(seatTop.seatIndex)}
+              />
+            ) : (
+              <EmptyOrb compact={compact} />
+            )}
+          </div>
+
+          {/* Left Seat perched on left curved rail */}
+          <div
+            className={`absolute top-1/2 -translate-y-1/2 z-20 ${
+              compact ? '-left-4' : '-left-7'
+            }`}
+          >
+            {seatLeft ? (
+              <SeatOrb
+                seat={seatLeft}
+                compact={compact}
+                position="left"
+                isActive={state.phase === 'PLAYING' && state.currentTurnSeat === seatLeft.seatIndex}
+                turnDeadline={
+                  state.phase === 'PLAYING' && state.currentTurnSeat === seatLeft.seatIndex
+                    ? state.turnDeadline
+                    : null
+                }
+                turnTimeoutMs={state.config.turnTimeoutMs}
+                showOff={showOffBySeat.get(seatLeft.seatIndex) ?? null}
+                showOffOpen={
+                  Boolean(openShowOffSeats[seatLeft.seatIndex]) ||
+                  shownCardsEvent?.seatIndex === seatLeft.seatIndex
+                }
+                cardStyle={cardStyle}
+                fourColor={fourColorDeck}
+                onToggleShowOff={() => toggleSeatShowOff(seatLeft.seatIndex)}
+              />
+            ) : (
+              <EmptyOrb compact={compact} />
+            )}
+          </div>
+
+          {/* Right Seat perched on right curved rail */}
+          <div
+            className={`absolute top-1/2 -translate-y-1/2 z-20 ${
+              compact ? '-right-4' : '-right-7'
+            }`}
+          >
+            {seatRight ? (
+              <SeatOrb
+                seat={seatRight}
+                compact={compact}
+                position="right"
+                isActive={state.phase === 'PLAYING' && state.currentTurnSeat === seatRight.seatIndex}
+                turnDeadline={
+                  state.phase === 'PLAYING' && state.currentTurnSeat === seatRight.seatIndex
+                    ? state.turnDeadline
+                    : null
+                }
+                turnTimeoutMs={state.config.turnTimeoutMs}
+                showOff={showOffBySeat.get(seatRight.seatIndex) ?? null}
+                showOffOpen={
+                  Boolean(openShowOffSeats[seatRight.seatIndex]) ||
+                  shownCardsEvent?.seatIndex === seatRight.seatIndex
+                }
+                cardStyle={cardStyle}
+                fourColor={fourColorDeck}
+                onToggleShowOff={() => toggleSeatShowOff(seatRight.seatIndex)}
+              />
+            ) : (
+              <EmptyOrb compact={compact} />
+            )}
+          </div>
+        </div>
+      </main>
+
+      {/* BOTTOM DOCK: Chat (Left) + Timer/Avatar + 13-Card Hand with GROUP + Sculpted Action Cluster (Right) */}
+      <footer
+        className={`relative shrink-0 safe-area-x safe-area-b flex items-end justify-between gap-2 ${
+          compact ? 'pb-1.5 pt-1' : 'px-4 pb-3 pt-2'
+        }`}
+      >
+        {/* Bottom-Left: Chat Floating Button + My Avatar & Gradient Timer Orb */}
+        <div className="flex items-end gap-2 shrink-0">
+          <button
+            type="button"
+            onClick={() => setChatOpen((o) => !o)}
+            aria-label="Buka Chat Meja"
+            className={`sculpt-btn relative rounded-full flex items-center justify-center text-[#eef3ff] ${
+              compact ? 'w-9 h-9' : 'w-12 h-12'
+            }`}
+          >
+            <svg
+              width={compact ? 16 : 20}
+              height={compact ? 16 : 20}
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              strokeWidth="2.1"
+              strokeLinecap="round"
+              strokeLinejoin="round"
+              aria-hidden="true"
+            >
+              <path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z" />
+            </svg>
+            {chatMessages.length > 0 && (
+              <span className="absolute -top-0.5 -right-0.5 min-w-[16px] h-4 px-1 rounded-full bg-[#f06595] text-white text-[9px] font-black flex items-center justify-center">
+                {chatMessages.length}
+              </span>
+            )}
+          </button>
+
+          {/* My Profile + Gradient Timer Orb (like the "12" orb in ref) */}
+          <div className="flex items-center gap-1.5">
+            {isMyTurn && state.turnDeadline ? (
+              <TurnGauge
+                deadline={state.turnDeadline}
+                totalMs={state.config.turnTimeoutMs}
+                variant="ring"
+                size={compact ? 38 : 48}
+              />
+            ) : (
+              <div
+                className={`rounded-full bg-[#2a354b] border-2 border-white/25 flex items-center justify-center font-extrabold text-[#dbe6ff] shadow-md ${
+                  compact ? 'w-9 h-9 text-[11px]' : 'w-11 h-11 text-xs'
+                }`}
+              >
+                {mySeat?.avatar ?? user.avatar}
+              </div>
+            )}
+
+            <div className={`leading-tight ${compact ? 'text-[10px]' : 'text-xs'}`}>
+              <p className="font-extrabold text-[#f1f5ff] flex items-center gap-1">
+                <span className="truncate max-w-[78px] sm:max-w-[120px]">
+                  {mySeat?.displayName ?? user.displayName}
+                </span>
+                {myShowOff && (
+                  <button
+                    type="button"
+                    onClick={() => toggleSeatShowOff(mySeatIdx)}
+                    className="px-1.5 py-0.5 rounded-full bg-[#ffe399]/20 border border-[#ffe399] text-[#ffe399] text-[9px] font-black"
+                  >
+                    ×2
+                  </button>
+                )}
+              </p>
+              <p className="text-[#74c0fc] font-bold tabular-nums">
+                {formatShortChips(mySeat?.chips ?? user.chips)}
+              </p>
+              {myShowOff && isMyShowOffExpanded && (
+                <div className="flex items-center gap-0.5 mt-0.5">
+                  {myShowOff.cards.map((cid) => (
+                    <MiniCardPill
+                      key={cid}
+                      cardId={cid}
+                      cardStyle={cardStyle}
+                      fourColor={fourColorDeck}
+                    />
+                  ))}
+                </div>
+              )}
+            </div>
+          </div>
+        </div>
+
+        {/* Center-Bottom: 13-Card Hand + Floating "GROUP" Button directly above selected cards */}
+        <div className="flex-1 min-w-0 relative flex flex-col items-center">
+          {/* Floating GROUP / UNGROUP pill strip directly above selected cards */}
+          {selected.length > 0 && state.phase === 'PLAYING' && (
+            <div
+              className={`absolute left-1/2 -translate-x-1/2 z-30 flex items-center gap-1.5 whitespace-nowrap ${
+                compact ? '-top-6' : '-top-8'
+              }`}
+            >
+              <button
+                type="button"
+                disabled={!canGroupSelected}
+                onClick={handleCreateManualGroup}
+                className={`sculpt-btn-cyan rounded-full font-black text-[#0f2033] disabled:opacity-40 ${
+                  compact ? 'min-h-[24px] px-2.5 text-[10px]' : 'min-h-[30px] px-3.5 text-xs'
+                }`}
+              >
+                GROUP ({selected.length}/5)
+              </button>
+              {hasSelectedInGroup && (
+                <button
+                  type="button"
+                  onClick={handleUngroupSelected}
+                  className={`sculpt-btn rounded-full font-bold text-[#eef3ff] ${
+                    compact ? 'min-h-[24px] px-2 text-[10px]' : 'min-h-[30px] px-3 text-xs'
+                  }`}
+                >
+                  UNGROUP
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => setSelected([])}
+                className={`sculpt-btn rounded-full font-semibold text-white/80 ${
+                  compact ? 'min-h-[24px] px-2 text-[10px]' : 'min-h-[30px] px-2.5 text-[11px]'
+                }`}
+              >
+                ✕
+              </button>
+            </div>
+          )}
+
+          {/* Hand Cards Row */}
+          <div className={`w-full overflow-x-auto no-scrollbar ${compact ? 'pt-3.5' : 'pt-4'}`}>
+            {state.myHand.length === 0 ? (
+              <p className="text-center text-xs text-white/60 py-3">
+                {state.phase === 'WAITING'
+                  ? 'Kartu dibagikan setelah mulai...'
+                  : 'Kartu habis!'}
+              </p>
+            ) : (
+              <div
+                className={`flex justify-center items-end min-w-max px-1 ${
+                  compact ? 'gap-1.5' : 'gap-2.5'
+                }`}
+              >
+                {/* Player-defined Custom Groups */}
+                {customGroups.map((grpCards, gIdx) => {
+                  const evalGrp = evaluateCombo(grpCards);
+                  const grpLabel = evalGrp ? formatComboLabel(evalGrp.type) : `G${gIdx + 1}`;
+                  return (
+                    <div
+                      key={`custom-grp-${gIdx}-${grpCards.join('-')}`}
+                      className={`relative flex flex-col items-center rounded-xl bg-[#273247]/80 border border-[#63e6be]/65 ${
+                        compact ? 'px-1 pt-1 pb-0.5' : 'px-1.5 pt-1.5 pb-1'
+                      }`}
+                    >
+                      <div className="w-full flex items-center justify-between gap-1 px-0.5">
+                        <button
+                          type="button"
+                          onClick={() => setSelected(grpCards)}
+                          className="text-[9px] font-extrabold uppercase tracking-wider text-[#63e6be] hover:underline"
+                        >
+                          {grpLabel}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => handleUngroupIndex(gIdx)}
+                          className="text-[9px] text-white/60 hover:text-white font-bold px-0.5"
+                          aria-label="Buka grup"
+                        >
+                          ✕
+                        </button>
+                      </div>
+                      <div className={`flex items-end ${compact ? 'pt-1' : 'pt-1.5 gap-1'}`}>
+                        {grpCards.map((cardId, cIdx) => (
+                          <PlayingCard
+                            key={cardId}
+                            cardId={cardId}
+                            interactive
+                            size={compact ? 'sm' : 'md'}
+                            cardStyle={cardStyle}
+                            selected={selected.includes(cardId)}
+                            fourColor={fourColorDeck}
+                            className={compact && cIdx > 0 ? '-ml-3' : ''}
+                            onClick={() => toggleCard(cardId)}
+                          />
+                        ))}
+                      </div>
+                    </div>
+                  );
+                })}
+
+                {/* Remaining Sorted Ungrouped Hand */}
+                {ungroupedSortedHand.length > 0 && (
+                  <div className={`flex items-end ${compact ? '' : 'gap-1'}`}>
+                    {ungroupedSortedHand.map((cardId, idx) => (
+                      <PlayingCard
+                        key={cardId}
+                        cardId={cardId}
+                        interactive
+                        size={compact ? 'sm' : 'md'}
+                        cardStyle={cardStyle}
+                        selected={selected.includes(cardId)}
+                        fourColor={fourColorDeck}
+                        dealAnimIndex={isDealing ? idx : null}
+                        className={compact && idx > 0 ? '-ml-3' : ''}
+                        onClick={() => toggleCard(cardId)}
+                      />
+                    ))}
+                  </div>
+                )}
+              </div>
+            )}
+          </div>
+        </div>
+
+        {/* Bottom-Right: Sculpted Action Cluster (Reference UI: mini pills top + Pink Pass & Cyan Play bottom!) */}
+        <div className={`flex flex-col items-end shrink-0 ${compact ? 'gap-1' : 'gap-1.5'}`}>
+          {/* Top Mini Utility Pills: Sort + Hint */}
+          <div className="flex items-center gap-1">
+            <button
+              type="button"
+              onClick={() => setSortMode((m) => (m === 'rank' ? 'suit' : 'rank'))}
+              className={`sculpt-btn rounded-xl font-bold text-[#e5eeff] ${
+                compact ? 'min-h-[26px] px-2 text-[10px]' : 'min-h-[34px] px-3 text-xs'
+              }`}
+            >
+              {sortMode === 'rank' ? (lang === 'id' ? 'Urut: Angka' : 'Rank') : lang === 'id' ? 'Urut: Jenis' : 'Suit'}
+            </button>
+            <button
+              type="button"
+              disabled={!isMyTurn}
+              onClick={handleHint}
+              className={`sculpt-btn rounded-xl font-bold text-[#a9f5dc] disabled:opacity-40 ${
+                compact ? 'min-h-[26px] px-2.5 text-[10px]' : 'min-h-[34px] px-3.5 text-xs'
+              }`}
+            >
+              {t.hint}
+            </button>
+          </div>
+
+          {/* Primary Action Pills: Coral-Pink PASS + Luminous Cyan BANTING */}
+          <div className="flex items-center gap-1.5">
+            <button
+              type="button"
+              data-sfx="none"
+              disabled={!canPass || submitting}
+              onClick={() => void handlePass()}
+              className={`sculpt-btn-pink rounded-2xl font-black text-white disabled:opacity-35 ${
+                compact ? 'min-h-[34px] px-3.5 text-xs' : 'min-h-[44px] px-5 text-sm'
+              }`}
+            >
+              {t.pass}
+            </button>
+            <button
+              type="button"
+              data-sfx="none"
+              disabled={!isMyTurn || selected.length === 0 || !selectedCombo || submitting}
+              onClick={() => void handlePlay()}
+              className={`sculpt-btn-cyan rounded-2xl font-black text-[#0d1f33] disabled:opacity-35 ${
+                compact ? 'min-h-[34px] px-3.5 text-xs' : 'min-h-[44px] px-5 text-sm'
+              }`}
+            >
+              {t.play}
+              {selectedCombo && !compact ? ` (${formatComboLabel(selectedCombo.type)})` : ''}
+            </button>
+          </div>
+        </div>
+      </footer>
+
+      {/* FLOATING GLASS CHAT DRAWER (Bottom-Left) */}
+      {chatOpen && (
+        <aside
+          aria-label="Chat Meja"
+          className={`fixed left-3 z-40 w-72 max-w-[calc(100vw-1.5rem)] glass-panel rounded-2xl flex flex-col overflow-hidden ${
+            compact ? 'bottom-12 max-h-[calc(100dvh-4.5rem)]' : 'bottom-18'
+          }`}
+        >
+          <div className="px-3 py-2 bg-black/20 border-b border-white/15 flex items-center justify-between">
+            <span className="text-xs font-bold">Chat Meja</span>
+            <button
+              type="button"
+              onClick={() => setChatOpen(false)}
+              className="text-xs text-white/70 hover:text-white px-2 py-0.5"
+            >
+              Tutup
+            </button>
+          </div>
+          <div className={`${compact ? 'h-28' : 'h-44'} overflow-y-auto p-2.5 space-y-1.5 text-xs`}>
+            {chatMessages.length === 0 ? (
+              <p className="text-white/55 text-center py-4">Belum ada pesan.</p>
+            ) : (
+              chatMessages.map((m) => (
+                <div key={m.id} className="leading-snug">
+                  <span className="font-bold text-[#74c0fc]">{m.senderName}: </span>
+                  <span className="text-[#f1f5ff]">{m.text}</span>
+                </div>
+              ))
+            )}
+          </div>
+          <div className="px-2.5 pb-1.5 flex flex-wrap gap-1">
+            {QUICK_REACTIONS.map((rx) => (
+              <button
+                key={rx}
+                type="button"
+                onClick={() => void sendChat(rx, true)}
+                className="px-2 py-0.5 rounded-full bg-white/12 hover:bg-white/20 text-[10px] font-semibold text-[#eef3ff]"
+              >
+                {rx}
+              </button>
+            ))}
+          </div>
+          <form onSubmit={handleChatSubmit} className="p-2 border-t border-white/15 flex gap-1.5">
+            <input
+              type="text"
+              maxLength={140}
+              value={chatInput}
+              onChange={(e) => setChatInput(e.target.value)}
+              placeholder="Tulis pesan..."
+              className="flex-1 min-h-[32px] px-2.5 rounded-xl bg-[#222c3f]/90 border border-white/15 text-xs text-white placeholder-white/45"
+            />
+            <button
+              type="submit"
+              className="sculpt-btn-cyan min-h-[32px] px-3 rounded-xl text-[#0f2033] font-black text-xs"
+            >
+              Kirim
+            </button>
+          </form>
+        </aside>
+      )}
+
+      {/* ROUND RESULT MODAL */}
+      {state.phase === 'ROUND_END' && state.lastResult && !isCountingDown && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="round-result-title"
+          className="fixed inset-0 z-50 bg-black/65 backdrop-blur-sm flex items-center justify-center p-3"
+        >
+          <div
+            className={`glass-panel rounded-3xl max-w-lg w-full max-h-[92dvh] overflow-y-auto ${
+              compact ? 'p-4 space-y-3' : 'p-6 space-y-5'
+            }`}
+          >
+            <div className="text-center space-y-0.5">
+              <p className="text-[11px] font-bold uppercase tracking-widest text-[#74c0fc]">
+                Ronde {state.lastResult.roundNumber} Selesai
+              </p>
+              <h2
+                id="round-result-title"
+                className={`font-black text-white ${compact ? 'text-lg' : 'text-2xl'}`}
+              >
+                {state.lastResult.winnerName} Menang!
+              </h2>
+              {state.lastResult.instantWinType && (
+                <p className="text-xs font-bold text-[#63e6be]">
+                  Menang Instan:{' '}
+                  {state.lastResult.instantWinType === 'DRAGON'
+                    ? 'Naga / Dragon (13 Kartu Berurutan)'
+                    : state.lastResult.instantWinType === 'BOMB'
+                      ? 'BOMB! Pair 2 mengalahkan 4 of a Kind+'
+                      : 'Empat Kartu 2'}
+                </p>
+              )}
+            </div>
+
+            <div className="divide-y divide-white/12 border-y border-white/12">
+              {state.lastResult.settlements.map((s) => (
+                <div
+                  key={s.playerId}
+                  className={`flex items-center justify-between ${
+                    compact ? 'py-1.5 text-xs' : 'py-2.5 text-sm'
+                  }`}
+                >
+                  <div>
+                    <p className="font-bold text-white flex items-center gap-1.5">
+                      <span>{s.displayName}</span>
+                      {s.didShowOff && (
+                        <span className="px-1.5 py-0.5 rounded-full bg-[#ffe399]/20 border border-[#ffe399] text-[#ffe399] text-[9px] font-black">
+                          SHOW OFF
+                        </span>
+                      )}
+                    </p>
+                    <p className="text-[11px] text-white/65">
+                      {s.remainingCount === 0
+                        ? s.showOffMultiplier > 1
+                          ? `Habis kartu • Show Off ×${s.showOffMultiplier}`
+                          : 'Habis kartu'
+                        : `Sisa ${s.remainingCount} kartu${
+                            s.multiplier > 1 ? ` (×${s.multiplier})` : ''
+                          }${
+                            s.showOffMultiplier > 1 ? ` • Show Off ×${s.showOffMultiplier}` : ''
+                          }`}
+                    </p>
+                  </div>
+                  <div className="text-right tabular-nums">
+                    <p
+                      className={`font-black ${
+                        s.chipDelta >= 0 ? 'text-[#63e6be]' : 'text-[#ff87a6]'
+                      }`}
+                    >
+                      {s.chipDelta >= 0
+                        ? `+${s.chipDelta.toLocaleString()}`
+                        : s.chipDelta.toLocaleString()}
+                    </p>
+                    <p className="text-[11px] text-white/60">{s.newChips.toLocaleString()} chips</p>
+                  </div>
+                </div>
+              ))}
+            </div>
+
+            <div className="flex flex-wrap justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => void leaveRoom()}
+                className={`sculpt-btn rounded-2xl font-bold text-white ${
+                  compact ? 'min-h-[36px] px-4 text-xs' : 'min-h-[44px] px-5 text-sm'
+                }`}
+              >
+                {t.leaveTable}
+              </button>
+              <button
+                type="button"
+                data-sfx="enter_game"
+                onClick={() => void nextRound()}
+                className={`sculpt-btn-cyan rounded-2xl font-black text-[#0f2033] ${
+                  compact ? 'min-h-[36px] px-5 text-xs' : 'min-h-[44px] px-6 text-sm'
+                }`}
+              >
+                {t.nextRound}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
+
+/**
+ * Rim-perched circular opponent orb (styled directly after the sculpted reference table).
+ */
+function SeatOrb({
+  seat,
+  compact,
+  position,
+  isActive,
+  turnDeadline,
+  turnTimeoutMs,
+  showOff,
+  showOffOpen,
+  cardStyle,
+  fourColor,
+  onToggleShowOff,
+}: {
+  seat: {
+    displayName: string;
+    avatar: string;
+    isBot: boolean;
+    isConnected: boolean;
+    chips: number;
+    cardCount: number;
+    hasPassed: boolean;
+  };
+  compact: boolean;
+  position: 'top' | 'left' | 'right';
+  isActive: boolean;
+  turnDeadline: number | null;
+  turnTimeoutMs: number;
+  showOff: ShowOffRecord | null;
+  showOffOpen: boolean;
+  cardStyle: 'modern' | 'classic';
+  fourColor: boolean;
+  onToggleShowOff: () => void;
+}) {
+  return (
+    <div
+      className={`flex items-center gap-1.5 ${
+        position === 'top' ? 'flex-row' : 'flex-col'
+      }`}
+    >
+      <div className="relative flex flex-col items-center">
+        {/* Circular Avatar Orb with Active Turn Ring */}
+        <div
+          className={`relative rounded-full flex items-center justify-center font-black shadow-lg transition-transform ${
+            compact ? 'w-10 h-10 text-xs' : 'w-14 h-14 text-sm'
+          } ${
+            isActive
+              ? 'bg-[#2a3954] ring-2 ring-[#63e6be] scale-105'
+              : 'bg-[#2b354a] border-2 border-white/25'
+          }`}
+        >
+          {isActive && turnDeadline ? (
+            <TurnGauge
+              deadline={turnDeadline}
+              totalMs={turnTimeoutMs}
+              variant="ring"
+              size={compact ? 40 : 54}
+            />
+          ) : (
+            <span className="text-[#eef3ff]">{seat.avatar}</span>
+          )}
+
+          {/* Card Count Chip Badge (top-right of orb) */}
+          <span
+            className={`absolute -top-1 -right-1 rounded-full bg-gradient-to-br from-[#63e6be] to-[#50b8f7] text-[#0d1f33] font-black tabular-nums shadow flex items-center justify-center ${
+              compact ? 'min-w-[18px] h-[18px] text-[9px] px-1' : 'min-w-[22px] h-[22px] text-[11px] px-1'
+            }`}
+            title="Sisa kartu"
+          >
+            {seat.cardCount}
+          </span>
+
+          {/* PASS pill tucked neatly across bottom edge of orb (just like "FOLD" in reference!) */}
+          {seat.hasPassed && (
+            <span className="absolute -bottom-1.5 px-2 py-0.5 rounded-full bg-gradient-to-r from-[#f3709c] to-[#d4447c] text-white text-[8px] font-black tracking-wider shadow">
+              PASS
+            </span>
+          )}
+        </div>
+
+        {/* Name & Chips Capsule beneath orb */}
+        <div
+          className={`mt-1.5 rounded-full bg-[#242e42]/85 border border-white/12 text-center leading-tight shadow ${
+            compact ? 'px-2 py-0.5 max-w-[92px]' : 'px-2.5 py-1 max-w-[130px]'
+          }`}
+        >
+          <p className={`font-bold text-[#f1f5ff] truncate ${compact ? 'text-[9px]' : 'text-[11px]'}`}>
+            {seat.displayName}
+          </p>
+          <p className={`text-[#74c0fc] font-bold tabular-nums ${compact ? 'text-[8px]' : 'text-[10px]'}`}>
+            {formatShortChips(seat.chips)}
+          </p>
+        </div>
+
+        {showOff && (
+          <button
+            type="button"
+            onClick={onToggleShowOff}
+            className="mt-0.5 px-2 py-0.5 rounded-full bg-[#ffe399]/20 hover:bg-[#ffe399]/30 border border-[#ffe399] text-[8px] font-black text-[#ffe399]"
+          >
+            Show ×2
+          </button>
+        )}
+      </div>
+
+      {/* Compact Inline Show Off Mini-Cards right beside the player's orb */}
+      {showOff && showOffOpen && (
+        <div className="flex items-center gap-0.5 glass-panel rounded-xl px-1.5 py-1 animate-show-reveal">
+          <span className="text-[9px] font-black text-[#ffe399] mr-0.5">
+            {formatShowCategoryLabel(showOff.category)}
+          </span>
+          {showOff.cards.map((cid) => (
+            <MiniCardPill key={cid} cardId={cid} cardStyle={cardStyle} fourColor={fourColor} />
+          ))}
+        </div>
+      )}
+    </div>
+  );
+}
+
+function EmptyOrb({ compact }: { compact: boolean }) {
+  return (
+    <div
+      className={`rounded-full bg-gradient-to-br from-[#63e6be]/85 to-[#38b2ac]/85 border-2 border-white/35 text-[#0f2033] font-black flex items-center justify-center shadow-lg ${
+        compact ? 'w-9 h-9 text-base' : 'w-12 h-12 text-xl'
+      }`}
+      title="Kursi kosong"
+    >
+      +
+    </div>
+  );
+}
+
+function MiniCardPill({
+  cardId,
+  cardStyle,
+  fourColor,
+}: {
+  cardId: CardId;
+  cardStyle: 'modern' | 'classic';
+  fourColor: boolean;
+}) {
+  const isJoker = cardId === 'JR' || cardId === 'JB';
+  const suit = isJoker ? '' : cardId.slice(-1);
+  const rank = isJoker ? 'JK' : cardId.slice(0, -1);
+  const sym =
+    suit === 'D' ? '♦' : suit === 'C' ? '♣' : suit === 'H' ? '♥' : suit === 'S' ? '♠' : '★';
+
+  const isModern = cardStyle === 'modern';
+  const textColor = isJoker
+    ? 'text-[#ffe399]'
+    : isModern
+      ? suit === 'H'
+        ? 'text-[#ff87a6]'
+        : suit === 'C'
+          ? 'text-[#c0a6ff]'
+          : suit === 'D'
+            ? 'text-[#74c0fc]'
+            : 'text-[#a5d8ff]'
+      : fourColor
+        ? suit === 'H'
+          ? 'text-[#c92a2a]'
+          : suit === 'D'
+            ? 'text-[#1864ab]'
+            : suit === 'C'
+              ? 'text-[#2b8a3e]'
+              : 'text-[#16191b]'
+        : suit === 'H' || suit === 'D'
+          ? 'text-[#c92a2a]'
+          : 'text-[#16191b]';
+
+  return (
+    <span
+      className={`inline-flex items-center justify-center gap-0.5 min-w-[24px] h-6 px-1 rounded-md border text-[10px] font-extrabold leading-none shadow-sm ${
+        isModern || isJoker
+          ? 'bg-[#39455e] border-white/25'
+          : 'bg-[#faf7f0] border-[#d4a24c]'
+      } ${textColor}`}
+    >
+      <span>{rank}</span>
+      <span>{sym}</span>
+    </span>
+  );
+}
+
+function PreGameCountdownOverlay({
+  seconds,
+  lang,
+  compact,
+}: {
+  seconds: number;
+  lang: 'id' | 'en';
+  compact: boolean;
+}) {
+  const size = compact ? 64 : 108;
+  const stroke = compact ? 5 : 6;
+  const r = (size - stroke) / 2;
+  const c = 2 * Math.PI * r;
+  const progress = seconds / 5;
+  const dashOffset = c * (1 - progress);
+
+  return (
+    <div
+      role="status"
+      aria-live="assertive"
+      className={`absolute inset-0 z-30 glass-panel rounded-[inherit] flex flex-col items-center justify-center ${
+        compact ? 'gap-1 p-2' : 'gap-2.5 p-4'
+      }`}
+    >
+      <div
+        className={`flex items-center gap-1.5 font-extrabold uppercase tracking-widest text-[#74c0fc] ${
+          compact ? 'text-[10px]' : 'text-xs'
+        }`}
+      >
+        <svg
+          width={compact ? 14 : 18}
+          height={compact ? 14 : 18}
+          viewBox="0 0 24 24"
+          fill="none"
+          stroke="currentColor"
+          strokeWidth="2.2"
+          strokeLinecap="round"
+          strokeLinejoin="round"
+          aria-hidden="true"
+        >
+          <line x1="10" y1="2" x2="14" y2="2" />
+          <line x1="12" y1="14" x2="15" y2="11" />
+          <circle cx="12" cy="14" r="8" />
+        </svg>
+        <span>{lang === 'id' ? 'Bersiap' : 'Get Ready'}</span>
+      </div>
+
+      <div className="relative flex items-center justify-center" style={{ width: size, height: size }}>
+        <svg width={size} height={size} className="-rotate-90">
+          <circle
+            cx={size / 2}
+            cy={size / 2}
+            r={r}
+            fill="none"
+            stroke="rgba(255,255,255,0.14)"
+            strokeWidth={stroke}
+          />
+          <circle
+            cx={size / 2}
+            cy={size / 2}
+            r={r}
+            fill="none"
+            stroke={seconds <= 2 ? '#ff87a6' : '#63e6be'}
+            strokeWidth={stroke}
+            strokeLinecap="round"
+            strokeDasharray={c}
+            strokeDashoffset={dashOffset}
+            className="transition-[stroke-dashoffset] duration-500 ease-out"
+          />
+        </svg>
+
+        <div
+          key={seconds}
+          className="absolute inset-0 flex items-center justify-center animate-countdown-pop"
+        >
+          <span
+            className={`font-black tabular-nums leading-none text-white drop-shadow ${
+              compact ? 'text-2xl' : 'text-5xl'
+            }`}
+          >
+            {seconds}
+          </span>
+        </div>
+      </div>
+
+      {!compact && (
+        <p className="text-xs text-white/75">
+          {lang === 'id' ? 'Kartu segera dibagikan...' : 'Dealing cards shortly...'}
+        </p>
+      )}
+    </div>
+  );
+}
+
+function DealingOverlay() {
+  const vectors = [
+    { tx: '0px', ty: '140px', rot: '8deg' },
+    { tx: '190px', ty: '0px', rot: '20deg' },
+    { tx: '0px', ty: '-130px', rot: '-12deg' },
+    { tx: '-190px', ty: '0px', rot: '-20deg' },
+  ];
+
+  const packets = Array.from({ length: 12 }, (_, idx) => {
+    const v = vectors[idx % 4]!;
+    return { id: idx, delay: idx * 55, ...v };
+  });
+
+  return (
+    <div
+      className="pointer-events-none absolute inset-0 z-20 flex items-center justify-center"
+      aria-hidden="true"
+    >
+      <div className="relative w-10 h-14 sm:w-12 sm:h-16 rounded-lg bg-[#394660] border-2 border-[#74c0fc] shadow-lg flex items-center justify-center">
+        <span className="text-[#74c0fc] text-base font-black">♠</span>
+        {packets.map((pkt) => (
+          <div
+            key={pkt.id}
+            className="absolute inset-0 rounded-lg bg-[#475675] border border-[#63e6be]/80 animate-deal-fly"
+            style={
+              {
+                animationDelay: `${pkt.delay}ms`,
+                '--deal-tx': pkt.tx,
+                '--deal-ty': pkt.ty,
+                '--deal-rot': pkt.rot,
+              } as CSSProperties
+            }
+          />
+        ))}
+      </div>
+    </div>
+  );
+}
+
+function formatShortChips(amount: number): string {
+  if (amount >= 1_000_000) {
+    const m = amount / 1_000_000;
+    return `${Number.isInteger(m) ? m : m.toFixed(1)}M`;
+  }
+  if (amount >= 1_000) {
+    const k = amount / 1_000;
+    return `${Number.isInteger(k) ? k : k.toFixed(1)}K`;
+  }
+  return amount.toLocaleString();
+}
+
+function formatComboLabel(type: string): string {
+  switch (type) {
+    case 'SINGLE':
+      return 'Single';
+    case 'PAIR':
+      return 'Pair';
+    case 'TRIPLE':
+      return 'Triple';
+    case 'STRAIGHT':
+      return 'Straight';
+    case 'FLUSH':
+      return 'Flush';
+    case 'FULL_HOUSE':
+      return 'Full House';
+    case 'FOUR_OF_A_KIND':
+      return '4 of a Kind';
+    case 'STRAIGHT_FLUSH':
+      return 'Straight Flush';
+    case 'ROYAL_FLUSH':
+      return 'Royal Flush';
+    case 'JOKER':
+      return 'Joker';
+    default:
+      return type;
+  }
+}
+
+function formatShowCategoryLabel(cat: ShowCardCategory): string {
+  switch (cat) {
+    case 'JOKER':
+      return 'JOKER';
+    case 'TWO_SPADE':
+      return '2♠';
+    case 'FOUR_OF_A_KIND':
+      return '4oK';
+    case 'STRAIGHT_FLUSH':
+      return 'SF';
+    case 'ROYAL_FLUSH':
+      return 'RF';
+  }
+}
