@@ -69,12 +69,39 @@ export interface ShowOffRecord {
 
 export type BotDifficulty = 'easy' | 'medium' | 'hard';
 
+export type CapsaRoundMissionType =
+  | 'WIN_ROUND'
+  | 'PLAY_TRIPLE'
+  | 'PLAY_STRAIGHT'
+  | 'PLAY_FLUSH'
+  | 'PLAY_FULL_HOUSE'
+  | 'PLAY_FOUR_OF_A_KIND'
+  | 'PLAY_STRAIGHT_FLUSH';
+
+export interface CapsaRoundMission {
+  type: CapsaRoundMissionType;
+  /** Combo type required during the round, or null for WIN_ROUND */
+  requiredCombo: CapsaComboType | null;
+  /** Random multiplier rolled for this round (e.g. 2, 3, 4, 5) */
+  multiplier: number;
+  /** Seat indices that have already played the required combo in this round */
+  completedBySeats: number[];
+}
+
+export interface CapsaRoundMissionResult {
+  type: CapsaRoundMissionType;
+  multiplier: number;
+  triggered: boolean;
+}
+
 export interface CapsaConfig {
   baseStake: number;
   instantWinEnabled: boolean;
   jokerEnabled: boolean;
   /** Probability (0..1) that a single rare Joker spawns in a round when jokerEnabled is true */
   jokerSpawnChance: number;
+  /** Enables a random per-round New Big2 mission multiplier (e.g. 4 of a Kind x4, Flush x3, Win x2) */
+  roundMissionEnabled: boolean;
   prePlayShowTimeoutMs: number;
   turnTimeoutMs: number;
   passLocksRound: boolean;
@@ -85,6 +112,7 @@ export const DEFAULT_CAPSA_CONFIG: CapsaConfig = {
   instantWinEnabled: true,
   jokerEnabled: true,
   jokerSpawnChance: 0.2,
+  roundMissionEnabled: true,
   prePlayShowTimeoutMs: 5_000,
   turnTimeoutMs: 20_000,
   passLocksRound: true,
@@ -148,6 +176,7 @@ export interface CapsaSeatSettlement {
   remainingCount: number;
   multiplier: number;
   showOffMultiplier: number;
+  missionMultiplier: number;
   didShowOff: boolean;
   chipDelta: number;
   newChips: number;
@@ -160,6 +189,7 @@ export interface CapsaRoundResult {
   winnerId: string;
   winnerName: string;
   instantWinType?: InstantWinType;
+  missionBonus?: CapsaRoundMissionResult;
   settlements: CapsaSeatSettlement[];
 }
 
@@ -190,6 +220,8 @@ export interface CapsaEngineState {
   pendingShowSeats: number[];
   /** Active Show Off (x2) declarations for the current round */
   showOffs: ShowOffRecord[];
+  /** Random New Big2 bonus mission rolled at the start of the round */
+  roundMission: CapsaRoundMission | null;
   playHistory: TablePlay[];
   actionLog: CapsaActionLogEntry[];
   lastResult: CapsaRoundResult | null;
@@ -209,6 +241,8 @@ export interface CapsaClientState {
   myShowableOptions: ShowableHandHighlight[];
   /** All active Show Offs declared in this round (visible to all seats!) */
   showOffs: ShowOffRecord[];
+  /** Active random bonus mission for this round (visible top-left to all seats) */
+  roundMission: CapsaRoundMission | null;
   currentTurnSeat: number;
   tableOwnerSeat: number | null;
   tablePlay: TablePlay | null;

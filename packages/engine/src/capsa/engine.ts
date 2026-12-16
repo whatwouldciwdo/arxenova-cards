@@ -1,11 +1,15 @@
 import { createShuffledDeck } from '../core/deck.js';
+import { createCryptoRng, createSeededRng } from '../core/rng.js';
 import { CardId, sortCapsaCardsByRank } from '../types/cards.js';
 import {
   CapsaClientState,
   CapsaCombo,
+  CapsaComboType,
   CapsaConfig,
   CapsaEngineState,
   CapsaPlayerInput,
+  CapsaRoundMission,
+  CapsaRoundMissionType,
   CapsaRoundResult,
   CapsaSeatInternal,
   CapsaSeatSettlement,
@@ -40,6 +44,58 @@ export type PrePlayShowResult =
       transitionedToPlaying: boolean;
     }
   | { ok: false; error: string };
+
+interface MissionCatalogEntry {
+  type: CapsaRoundMissionType;
+  requiredCombo: CapsaComboType | null;
+  multipliers: readonly number[];
+  weight: number;
+}
+
+const MISSION_CATALOG: readonly MissionCatalogEntry[] = [
+  { type: 'WIN_ROUND', requiredCombo: null, multipliers: [2, 3], weight: 18 },
+  { type: 'PLAY_TRIPLE', requiredCombo: 'TRIPLE', multipliers: [2, 3], weight: 15 },
+  { type: 'PLAY_STRAIGHT', requiredCombo: 'STRAIGHT', multipliers: [2, 3, 4], weight: 20 },
+  { type: 'PLAY_FLUSH', requiredCombo: 'FLUSH', multipliers: [2, 3, 4], weight: 20 },
+  { type: 'PLAY_FULL_HOUSE', requiredCombo: 'FULL_HOUSE', multipliers: [3, 4], weight: 14 },
+  { type: 'PLAY_FOUR_OF_A_KIND', requiredCombo: 'FOUR_OF_A_KIND', multipliers: [3, 4, 5], weight: 9 },
+  { type: 'PLAY_STRAIGHT_FLUSH', requiredCombo: 'STRAIGHT_FLUSH', multipliers: [4, 5], weight: 4 },
+];
+
+/**
+ * Rolls one random New Big2 bonus mission for the round (e.g. 4 of a Kind x4, Flush x3, Win x2).
+ */
+export function rollRoundMission(seed?: number | string): CapsaRoundMission {
+  const rng = seed !== undefined ? createSeededRng(seed) : createCryptoRng();
+  const totalWeight = MISSION_CATALOG.reduce((sum, item) => sum + item.weight, 0);
+  let pick = rng.nextInt(totalWeight);
+  let chosen = MISSION_CATALOG[0]!;
+  for (const item of MISSION_CATALOG) {
+    if (pick < item.weight) {
+      chosen = item;
+      break;
+    }
+    pick -= item.weight;
+  }
+  const mult = chosen.multipliers[rng.nextInt(chosen.multipliers.length)]!;
+  return {
+    type: chosen.type,
+    requiredCombo: chosen.requiredCombo,
+    multiplier: mult,
+    completedBySeats: [],
+  };
+}
+
+function doesComboSatisfyMission(
+  comboType: CapsaComboType,
+  mission: CapsaRoundMission | null,
+): boolean {
+  if (!mission || !mission.requiredCombo) return false;
+  if (mission.requiredCombo === 'STRAIGHT_FLUSH') {
+    return comboType === 'STRAIGHT_FLUSH' || comboType === 'ROYAL_FLUSH';
+  }
+  return comboType === mission.requiredCombo;
+}
 
 /**
  * Creates a fresh waiting Capsa Banting table state.
@@ -86,6 +142,7 @@ export function createCapsaState(
     previousWinnerSeat: null,
     pendingShowSeats: [],
     showOffs: [],
+    roundMission: null,
     playHistory: [],
     actionLog: [],
     lastResult: null,
@@ -110,6 +167,9 @@ export function startCapsaRound(
     prevState.config.jokerSpawnChance,
   );
   const nextRoundNumber = prevState.roundNumber + 1;
+  const roundMission = prevState.config.roundMissionEnabled
+    ? rollRoundMission(seed !== undefined ? `${seed}:mission:${nextRoundNumber}` : undefined)
+    : null;
 
   const seats: CapsaSeatInternal[] = prevState.seats.map((seat, idx) => {
     const rawHand = deck.slice(idx * 13, (idx + 1) * 13);
@@ -132,6 +192,7 @@ export function startCapsaRound(
         nextRoundNumber,
         prevState.config.baseStake,
         [],
+        roundMission,
         instantWin.type,
       );
 
@@ -148,6 +209,7 @@ export function startCapsaRound(
         previousWinnerSeat: instantWin.seatIndex,
         pendingShowSeats: [],
         showOffs: [],
+        roundMission,
         playHistory: [],
         actionLog: [
           ...prevState.actionLog,
@@ -193,6 +255,7 @@ export function startCapsaRound(
     mustInclude3D,
     pendingShowSeats,
     showOffs: [],
+    roundMission,
     playHistory: [],
     lastResult: null,
   };
@@ -371,6 +434,19 @@ export function applyCapsaPlay(
     },
   ];
 
+  // Track if this play satisfies the active Round Mission bonus for the acting seat
+  let nextRoundMission = state.roundMission;
+  if (
+    nextRoundMission &&
+    doesComboSatisfyMission(combo.type, nextRoundMission) &&
+    !nextRoundMission.completedBySeats.includes(currentSeat.seatIndex)
+  ) {
+    nextRoundMission = {
+      ...nextRoundMission,
+      completedBySeats: [...nextRoundMission.completedBySeats, currentSeat.seatIndex],
+    };
+  }
+
   // Check if player emptied their hand OR triggered Big2 Bomb (Pair of 2s vs 4 of a Kind+) -> INSTANT WIN!
   const isBombWin = Boolean(state.tablePlay && isBig2BombPlay(combo, state.tablePlay.combo));
   if (remainingHand.length === 0 || isBombWin) {
@@ -380,6 +456,7 @@ export function applyCapsaPlay(
       state.roundNumber,
       state.config.baseStake,
       state.showOffs,
+      nextRoundMission,
       isBombWin ? 'BOMB' : undefined,
     );
 
@@ -396,6 +473,7 @@ export function applyCapsaPlay(
         tablePlay: newTablePlay,
         mustInclude3D: false,
         previousWinnerSeat: currentSeat.seatIndex,
+        roundMission: nextRoundMission,
         playHistory: [...state.playHistory, newTablePlay],
         actionLog: nextActionLog,
         lastResult: roundResult,
@@ -437,6 +515,7 @@ export function applyCapsaPlay(
       tableOwnerSeat: finalTableOwner,
       tablePlay: finalTablePlay,
       mustInclude3D: false,
+      roundMission: nextRoundMission,
       playHistory: [...state.playHistory, newTablePlay],
       actionLog: nextActionLog,
     },
@@ -549,9 +628,11 @@ function findNextActiveSeat(
 /**
  * Settles chips at the end of a round with strict chip conservation.
  *
- * Show Off ×2 rules:
- * - If winner declared Show Off: all 3 losing seats pay ×2 (winner receives ×2!).
- * - If a losing seat declared Show Off and lost: that losing seat pays ×2!
+ * Multipliers stack multiplicatively:
+ * - Card penalty multiplier: >=10 cards (x2), 13 cards / Dragon / Four 2s (x3)
+ * - Show Off x2: winner Show Off doubles all 3 losers; loser Show Off doubles their own loss
+ * - Round Mission Bonus (e.g. 4 of a Kind x4, Flush x3, Win x2): applies when the round winner
+ *   fulfilled the round mission, and stacks multiplicatively with Show Off x2 (e.g. x4 * x2 = x8)!
  */
 function settleRound(
   seats: readonly CapsaSeatInternal[],
@@ -559,17 +640,22 @@ function settleRound(
   roundNumber: number,
   baseStake: number,
   showOffs: readonly ShowOffRecord[],
+  roundMission: CapsaRoundMission | null,
   instantWinType?: InstantWinType,
 ): { settledSeats: CapsaSeatInternal[]; roundResult: CapsaRoundResult } {
   const showOffSeats = new Set(showOffs.map((s) => s.seatIndex));
   const winnerShowedOff = showOffSeats.has(winnerSeat);
+  const missionTriggered =
+    roundMission !== null &&
+    (roundMission.type === 'WIN_ROUND' || roundMission.completedBySeats.includes(winnerSeat));
+  const missionMultiplier = missionTriggered && roundMission ? roundMission.multiplier : 1;
 
   let totalWinnings = 0;
   const settlements: CapsaSeatSettlement[] = [];
 
   const provisionalDeltas = new Map<
     number,
-    { delta: number; cardMultiplier: number; showOffMultiplier: number }
+    { delta: number; cardMultiplier: number; showOffMultiplier: number; missionMultiplier: number }
   >();
 
   for (const seat of seats) {
@@ -590,13 +676,15 @@ function settleRound(
     if (winnerShowedOff) showOffMultiplier *= 2;
     if (loserShowedOff) showOffMultiplier *= 2;
 
-    const rawLoss = remainingCount * baseStake * cardMultiplier * showOffMultiplier;
+    const rawLoss =
+      remainingCount * baseStake * cardMultiplier * showOffMultiplier * missionMultiplier;
     const actualLoss = Math.min(seat.chips, rawLoss);
     totalWinnings += actualLoss;
     provisionalDeltas.set(seat.seatIndex, {
       delta: -actualLoss,
       cardMultiplier,
       showOffMultiplier,
+      missionMultiplier,
     });
   }
 
@@ -611,6 +699,7 @@ function settleRound(
         remainingCount: seat.hand.length,
         multiplier: instantWinType === 'DRAGON' || instantWinType === 'FOUR_TWOS' ? 3 : 1,
         showOffMultiplier: winnerShowedOff ? 2 : 1,
+        missionMultiplier,
         didShowOff: winnerShowedOff,
         chipDelta: totalWinnings,
         newChips,
@@ -629,6 +718,7 @@ function settleRound(
       remainingCount: seat.hand.length,
       multiplier: entry.cardMultiplier,
       showOffMultiplier: entry.showOffMultiplier,
+      missionMultiplier: entry.missionMultiplier,
       didShowOff: showOffSeats.has(seat.seatIndex),
       chipDelta: entry.delta,
       newChips,
@@ -644,6 +734,13 @@ function settleRound(
     winnerId: winner.playerId,
     winnerName: winner.displayName,
     instantWinType,
+    missionBonus: roundMission
+      ? {
+          type: roundMission.type,
+          multiplier: roundMission.multiplier,
+          triggered: missionTriggered,
+        }
+      : undefined,
     settlements,
   };
 
@@ -697,6 +794,7 @@ export function toCapsaClientState(
     myPendingShowDecision,
     myShowableOptions,
     showOffs: state.showOffs,
+    roundMission: state.roundMission,
     currentTurnSeat: state.currentTurnSeat,
     tableOwnerSeat: state.tableOwnerSeat,
     tablePlay: state.tablePlay,

@@ -1556,6 +1556,7 @@ export class RoomManager {
         previousWinnerSeat: null,
         pendingShowSeats: [],
         showOffs: [],
+        roundMission: null,
         playHistory: [],
         actionLog: [],
         lastResult: null,

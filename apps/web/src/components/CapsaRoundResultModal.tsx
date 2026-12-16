@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from 'react';
-import type { CapsaRoundResult, CapsaSeatPublic } from '@arxenova/engine';
+import type { CapsaRoundMissionType, CapsaRoundResult, CapsaSeatPublic } from '@arxenova/engine';
 import { sound } from '../lib/sound';
 
 interface XpGainSummary {
@@ -262,6 +262,13 @@ export function CapsaRoundResultModal({
                 )}
               </span>
             )}
+            {result.missionBonus?.triggered && (
+              <span className="inline-flex items-center px-2.5 py-0.5 rounded-full bg-[#ffe399] text-[#1f1503] text-[10px] font-black">
+                {lang === 'id' ? 'Bonus Misi' : 'Mission Bonus'}:{' '}
+                {formatMissionResultLabel(result.missionBonus.type, lang)} ×
+                {result.missionBonus.multiplier}
+              </span>
+            )}
             {result.instantWinType && (
               <span className="inline-flex items-center px-2.5 py-0.5 rounded-full bg-[#63e6be]/20 border border-[#63e6be]/60 text-[#98f0e0] text-[10px] font-black">
                 {result.instantWinType === 'DRAGON'
@@ -409,23 +416,37 @@ export function CapsaRoundResultModal({
                       >
                         {s.remainingCount === 0
                           ? lang === 'id'
-                            ? s.showOffMultiplier > 1
-                              ? `Habis kartu • Show Off ×${s.showOffMultiplier}`
-                              : 'Habis kartu • Juara'
-                            : s.showOffMultiplier > 1
-                              ? `0 cards left • Show Off ×${s.showOffMultiplier}`
-                              : '0 cards left • Winner'
+                            ? `Habis kartu${
+                                s.showOffMultiplier > 1 ? ` • Show Off ×${s.showOffMultiplier}` : ''
+                              }${
+                                (s.missionMultiplier ?? 1) > 1
+                                  ? ` • Misi ×${s.missionMultiplier}`
+                                  : s.showOffMultiplier <= 1
+                                    ? ' • Juara'
+                                    : ''
+                              }`
+                            : `0 cards left${
+                                s.showOffMultiplier > 1 ? ` • Show Off ×${s.showOffMultiplier}` : ''
+                              }${
+                                (s.missionMultiplier ?? 1) > 1
+                                  ? ` • Mission ×${s.missionMultiplier}`
+                                  : s.showOffMultiplier <= 1
+                                    ? ' • Winner'
+                                    : ''
+                              }`
                           : lang === 'id'
                             ? `Sisa ${s.remainingCount} kartu${
                                 s.multiplier > 1 ? ` (×${s.multiplier})` : ''
                               }${s.showOffMultiplier > 1 ? ` • Show Off ×${s.showOffMultiplier}` : ''}${
-                                isBankruptRow ? ' • Keluar dari meja' : ''
-                              }`
+                                (s.missionMultiplier ?? 1) > 1 ? ` • Misi ×${s.missionMultiplier}` : ''
+                              }${isBankruptRow ? ' • Keluar dari meja' : ''}`
                             : `${s.remainingCount} cards left${
                                 s.multiplier > 1 ? ` (×${s.multiplier})` : ''
                               }${s.showOffMultiplier > 1 ? ` • Show Off ×${s.showOffMultiplier}` : ''}${
-                                isBankruptRow ? ' • Left table' : ''
-                              }`}
+                                (s.missionMultiplier ?? 1) > 1
+                                  ? ` • Mission ×${s.missionMultiplier}`
+                                  : ''
+                              }${isBankruptRow ? ' • Left table' : ''}`}
                       </p>
                     </div>
                   </div>
@@ -555,4 +576,23 @@ export function CapsaRoundResultModal({
       </div>
     </div>
   );
+}
+
+function formatMissionResultLabel(type: CapsaRoundMissionType, lang: 'id' | 'en'): string {
+  switch (type) {
+    case 'WIN_ROUND':
+      return lang === 'id' ? 'Menang Ronde' : 'Win Round';
+    case 'PLAY_TRIPLE':
+      return 'Triple';
+    case 'PLAY_STRAIGHT':
+      return 'Straight';
+    case 'PLAY_FLUSH':
+      return 'Flush';
+    case 'PLAY_FULL_HOUSE':
+      return 'Full House';
+    case 'PLAY_FOUR_OF_A_KIND':
+      return '4 of a Kind';
+    case 'PLAY_STRAIGHT_FLUSH':
+      return 'Straight Flush';
+  }
 }

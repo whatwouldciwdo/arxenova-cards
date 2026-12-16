@@ -1,6 +1,8 @@
 import { CSSProperties, FormEvent, useEffect, useMemo, useRef, useState } from 'react';
 import {
   CapsaComboType,
+  CapsaRoundMission,
+  CapsaRoundMissionType,
   CapsaRoundResult,
   CardId,
   evaluateCombo,
@@ -869,6 +871,33 @@ export function CapsaTable() {
               {scannedCombos.length}
             </span>
           </button>
+        )}
+
+        {/* Top-Left New Big2 Random Round Mission Bonus (e.g. 4 of a Kind x4, Flush x3, Win x2) */}
+        {state.roundMission && state.phase !== 'WAITING' && (
+          <RoundMissionBadge
+            mission={state.roundMission}
+            mySeatIdx={mySeatIdx}
+            isWaitingSpectator={isWaitingSpectator}
+            hasShowOff={state.showOffs.length > 0}
+            seats={state.seats}
+            lang={lang}
+            compact={compact}
+            onExplain={() => {
+              const m = state.roundMission!;
+              const label = formatMissionLabel(m.type, lang);
+              const stacked = state.showOffs.length > 0 ? m.multiplier * 2 : m.multiplier;
+              showToast(
+                m.type === 'WIN_ROUND'
+                  ? lang === 'id'
+                    ? `Bonus Misi Ronde: Menangkan ronde ini untuk hadiah ×${m.multiplier}${state.showOffs.length > 0 ? ` (×${stacked} dengan Show Off ×2)` : ''}!`
+                    : `Round Mission: Win this round for ×${m.multiplier}${state.showOffs.length > 0 ? ` (×${stacked} with Show Off ×2)` : ''}!`
+                  : lang === 'id'
+                    ? `Bonus Misi: Mainkan ${label} lalu menangkan ronde untuk hadiah ×${m.multiplier}${state.showOffs.length > 0 ? ` (×${stacked} dengan Show Off ×2)` : ''}!`
+                    : `Round Mission: Play ${label} and win the round for ×${m.multiplier}${state.showOffs.length > 0 ? ` (×${stacked} with Show Off ×2)` : ''}!`,
+              );
+            }}
+          />
         )}
       </div>
 
@@ -2739,6 +2768,156 @@ function formatComboLabel(type: string): string {
       return 'Joker';
     default:
       return type;
+  }
+}
+
+function RoundMissionBadge({
+  mission,
+  mySeatIdx,
+  isWaitingSpectator,
+  hasShowOff,
+  seats,
+  lang,
+  compact,
+  onExplain,
+}: {
+  mission: CapsaRoundMission;
+  mySeatIdx: number;
+  isWaitingSpectator: boolean;
+  hasShowOff: boolean;
+  seats: readonly { seatIndex: number; displayName: string }[];
+  lang: 'id' | 'en';
+  compact: boolean;
+  onExplain: () => void;
+}) {
+  const isWinAny = mission.type === 'WIN_ROUND';
+  const myCompleted =
+    !isWaitingSpectator && !isWinAny && mission.completedBySeats.includes(mySeatIdx);
+  const completedOtherNames = !isWinAny
+    ? mission.completedBySeats
+        .filter((idx) => isWaitingSpectator || idx !== mySeatIdx)
+        .map((idx) => seats[idx]?.displayName ?? '')
+        .filter(Boolean)
+    : [];
+
+  const miniTiles = getMissionCardTiles(mission.type);
+  const titleText = isWinAny
+    ? lang === 'id'
+      ? 'Menang Ronde'
+      : 'Win Round'
+    : `${formatMissionLabel(mission.type, lang)} : ${lang === 'id' ? 'Mainkan' : 'Play'}`;
+
+  return (
+    <button
+      type="button"
+      onClick={onExplain}
+      aria-label={`${titleText} ×${mission.multiplier}`}
+      title={titleText}
+      className={`rounded-2xl bg-[#242e42]/92 hover:bg-[#2c3852] border text-left shadow-md transition-colors flex flex-col justify-center shrink-0 ${
+        myCompleted
+          ? 'border-[#63e6be]/80'
+          : completedOtherNames.length > 0
+            ? 'border-[#ffe399]/75'
+            : 'border-white/15'
+      } ${compact ? 'px-2 py-1 max-w-[144px]' : 'px-3 py-1.5 max-w-[230px]'}`}
+    >
+      <div className="flex items-center gap-1.5">
+        {/* Crisp miniature playing-card motif matching New Big2 mission indicator */}
+        <span className="inline-flex items-center gap-0.5 shrink-0" aria-hidden="true">
+          {miniTiles.map((tile, idx) => (
+            <span
+              key={`${tile}-${idx}`}
+              className={`inline-flex items-center justify-center rounded-[3px] font-black leading-none shadow-sm ${
+                compact ? 'min-w-[11px] h-[14px] px-0.5 text-[8px]' : 'min-w-[14px] h-[18px] px-0.5 text-[10px]'
+              } ${
+                mission.type === 'WIN_ROUND'
+                  ? 'bg-[#ffe399] text-[#1f1503] px-1'
+                  : 'bg-[#f1f5ff] text-[#182235]'
+              }`}
+            >
+              {tile}
+            </span>
+          ))}
+        </span>
+
+        {/* Gold multiplier + live x2 Show Off stack tag */}
+        <span
+          className={`font-black tabular-nums leading-none text-[#ffe399] ${
+            compact ? 'text-xs' : 'text-sm'
+          }`}
+        >
+          ×{mission.multiplier}
+        </span>
+
+        {hasShowOff && (
+          <span
+            className={`rounded-full bg-[#ffe399] text-[#1f1503] font-black tabular-nums leading-none ${
+              compact ? 'px-1 py-0.5 text-[8px]' : 'px-1.5 py-0.5 text-[9px]'
+            }`}
+          >
+            ×2
+          </span>
+        )}
+      </div>
+
+      <p
+        className={`truncate font-bold leading-tight mt-0.5 ${
+          compact ? 'text-[9px]' : 'text-[10px]'
+        } ${
+          myCompleted
+            ? 'text-[#63e6be]'
+            : completedOtherNames.length > 0
+              ? 'text-[#ffe6a3]'
+              : 'text-[#dbe6ff]'
+        }`}
+      >
+        {myCompleted
+          ? lang === 'id'
+            ? 'Misi Aktif: Menangkan!'
+            : 'Mission Ready: Win!'
+          : completedOtherNames.length > 0
+            ? `${completedOtherNames[0]} • ×${mission.multiplier}`
+            : titleText}
+      </p>
+    </button>
+  );
+}
+
+function getMissionCardTiles(type: CapsaRoundMissionType): string[] {
+  switch (type) {
+    case 'WIN_ROUND':
+      return ['WIN'];
+    case 'PLAY_TRIPLE':
+      return ['7', '7', '7'];
+    case 'PLAY_STRAIGHT':
+      return ['5', '6', '7', '8', '9'];
+    case 'PLAY_FLUSH':
+      return ['♠', '♠', '♠', '♠', '♠'];
+    case 'PLAY_FULL_HOUSE':
+      return ['K', 'K', 'K', '8', '8'];
+    case 'PLAY_FOUR_OF_A_KIND':
+      return ['A', 'A', 'A', 'A'];
+    case 'PLAY_STRAIGHT_FLUSH':
+      return ['10', 'J', 'Q', 'K', 'A'];
+  }
+}
+
+function formatMissionLabel(type: CapsaRoundMissionType, lang: 'id' | 'en'): string {
+  switch (type) {
+    case 'WIN_ROUND':
+      return lang === 'id' ? 'Menang Ronde' : 'Win Round';
+    case 'PLAY_TRIPLE':
+      return 'Triple';
+    case 'PLAY_STRAIGHT':
+      return 'Straight';
+    case 'PLAY_FLUSH':
+      return 'Flush';
+    case 'PLAY_FULL_HOUSE':
+      return 'Full House';
+    case 'PLAY_FOUR_OF_A_KIND':
+      return '4 of a Kind';
+    case 'PLAY_STRAIGHT_FLUSH':
+      return 'Straight Flush';
   }
 }
 

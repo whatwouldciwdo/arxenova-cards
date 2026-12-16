@@ -5,6 +5,7 @@ import {
   createCapsaState,
   createShuffledDeck,
   finalizePrePlayShow,
+  rollRoundMission,
   startCapsaRound,
   submitPrePlayShowDecision,
   toCapsaClientState,
@@ -74,6 +75,7 @@ describe('Capsa Banting Engine', () => {
       baseStake: 100,
       instantWinEnabled: false,
       jokerEnabled: false,
+      roundMissionEnabled: false,
     });
     let state = startCapsaRound(base, 'seed-showoff-math');
     expect(state.phase).toBe('PRE_PLAY_SHOW');
@@ -241,6 +243,7 @@ describe('Capsa Banting Engine', () => {
       baseStake: 1_000,
       instantWinEnabled: false,
       jokerEnabled: false,
+      roundMissionEnabled: false,
     });
     let state = finalizePrePlayShow(startCapsaRound(initial, 'seed-bankrupt-test'));
     state = {
@@ -269,5 +272,147 @@ describe('Capsa Banting Engine', () => {
     expect(bankruptSettlement.isBankrupt).toBe(true);
     expect(survivorSettlement.newChips).toBe(7_000);
     expect(survivorSettlement.isBankrupt).toBe(false);
+  });
+
+  it('rolls varied random Round Missions and stacks Four of a Kind x4 with Show Off x2 (= x8)', () => {
+    const seenTypes = new Set<string>();
+    const seenMults = new Set<number>();
+    for (let i = 0; i < 80; i++) {
+      const m = rollRoundMission(`mission-dist-${i}`);
+      seenTypes.add(m.type);
+      seenMults.add(m.multiplier);
+      expect(m.multiplier).toBeGreaterThanOrEqual(2);
+      expect(m.multiplier).toBeLessThanOrEqual(5);
+    }
+    expect(seenTypes.has('WIN_ROUND')).toBe(true);
+    expect(seenTypes.has('PLAY_FLUSH')).toBe(true);
+    expect(seenTypes.has('PLAY_STRAIGHT')).toBe(true);
+    expect(seenMults.size).toBeGreaterThanOrEqual(3);
+
+    // Build controlled scenario: Seat 0 declares Show Off (x2), mission is 4 of a Kind x4,
+    // Seat 0 plays Four of a Kind and then wins with their last card -> total bonus x8!
+    const base = createCapsaState(
+      PLAYERS.map((p) => ({ ...p, chips: 100_000 })),
+      { baseStake: 100, instantWinEnabled: false, jokerEnabled: false, roundMissionEnabled: true },
+    );
+    let state = finalizePrePlayShow(startCapsaRound(base, 'seed-mission-stack'));
+    const initialTotal = state.seats.reduce((s, x) => s + x.chips, 0);
+
+    state = {
+      ...state,
+      phase: 'PLAYING',
+      currentTurnSeat: 0,
+      mustInclude3D: false,
+      tablePlay: null,
+      tableOwnerSeat: null,
+      showOffs: [
+        {
+          seatIndex: 0,
+          playerId: 'p1',
+          displayName: 'Alice',
+          category: 'FOUR_OF_A_KIND',
+          cards: ['AD', 'AC', 'AH', 'AS', '3D'],
+          multiplier: 2,
+        },
+      ],
+      roundMission: {
+        type: 'PLAY_FOUR_OF_A_KIND',
+        requiredCombo: 'FOUR_OF_A_KIND',
+        multiplier: 4,
+        completedBySeats: [],
+      },
+      seats: state.seats.map((s, idx) =>
+        idx === 0
+          ? { ...s, hand: ['AD', 'AC', 'AH', 'AS', '3D', '2S'] }
+          : { ...s, hand: ['4D', '5C', '6H', '7S', '8D'] },
+      ),
+    };
+
+    // Seat 0 plays 4 of a Kind -> completes mission for Seat 0
+    const play4ok = applyCapsaPlay(state, 'p1', ['AD', 'AC', 'AH', 'AS', '3D']);
+    expect(play4ok.ok).toBe(true);
+    if (!play4ok.ok) return;
+    expect(play4ok.state.roundMission?.completedBySeats).toContain(0);
+
+    // Other 3 players pass so Seat 0 gets free lead and plays final 2S
+    let sNow = play4ok.state;
+    for (const pid of ['p2', 'p3', 'p4']) {
+      const pRes = applyCapsaPass(sNow, pid);
+      expect(pRes.ok).toBe(true);
+      if (!pRes.ok) return;
+      sNow = pRes.state;
+    }
+
+    const winRes = applyCapsaPlay(sNow, 'p1', ['2S']);
+    expect(winRes.ok).toBe(true);
+    if (!winRes.ok || !winRes.roundResult) return;
+
+    expect(winRes.roundResult.missionBonus).toEqual({
+      type: 'PLAY_FOUR_OF_A_KIND',
+      multiplier: 4,
+      triggered: true,
+    });
+    // Each loser has 5 cards * 100 base * 1 cardMult * 2 showOff * 4 mission = -4000 (total +12000)
+    for (const row of winRes.roundResult.settlements) {
+      if (row.seatIndex === 0) {
+        expect(row.missionMultiplier).toBe(4);
+        expect(row.showOffMultiplier).toBe(2);
+        expect(row.chipDelta).toBe(12_000);
+      } else {
+        expect(row.missionMultiplier).toBe(4);
+        expect(row.chipDelta).toBe(-4_000);
+      }
+    }
+    const finalTotal = winRes.state.seats.reduce((s, x) => s + x.chips, 0);
+    expect(finalTotal).toBe(initialTotal);
+  });
+
+  it('does not trigger combo mission if only a losing player played the required combo, and triggers WIN_ROUND automatically', () => {
+    const base = createCapsaState(
+      PLAYERS.map((p) => ({ ...p, chips: 100_000 })),
+      { baseStake: 100, instantWinEnabled: false, jokerEnabled: false, roundMissionEnabled: true },
+    );
+    const started = finalizePrePlayShow(startCapsaRound(base, 'seed-mission-winner-only'));
+
+    // Mission Flush x3 completed only by Seat 1, but Seat 0 wins -> mission does NOT trigger
+    const noTriggerState = {
+      ...started,
+      phase: 'PLAYING' as const,
+      currentTurnSeat: 0,
+      mustInclude3D: false,
+      tablePlay: null,
+      tableOwnerSeat: null,
+      showOffs: [],
+      roundMission: {
+        type: 'PLAY_FLUSH' as const,
+        requiredCombo: 'FLUSH' as const,
+        multiplier: 3,
+        completedBySeats: [1],
+      },
+      seats: started.seats.map((s, idx) =>
+        idx === 0 ? { ...s, hand: ['2S' as const] } : { ...s, hand: ['4D', '5C', '6H', '7S'] as ('4D' | '5C' | '6H' | '7S')[] },
+      ),
+    };
+    const r1 = applyCapsaPlay(noTriggerState, 'p1', ['2S']);
+    expect(r1.ok).toBe(true);
+    if (!r1.ok || !r1.roundResult) return;
+    expect(r1.roundResult.missionBonus?.triggered).toBe(false);
+    expect(r1.roundResult.settlements[0]!.chipDelta).toBe(1200); // 3 * (4 * 100)
+
+    // Mission WIN_ROUND x3 -> automatically triggers for Seat 0
+    const winRoundState = {
+      ...noTriggerState,
+      roundMission: {
+        type: 'WIN_ROUND' as const,
+        requiredCombo: null,
+        multiplier: 3,
+        completedBySeats: [],
+      },
+    };
+    const r2 = applyCapsaPlay(winRoundState, 'p1', ['2S']);
+    expect(r2.ok).toBe(true);
+    if (!r2.ok || !r2.roundResult) return;
+    expect(r2.roundResult.missionBonus?.triggered).toBe(true);
+    expect(r2.roundResult.settlements[0]!.chipDelta).toBe(3600); // 3 * (4 * 100 * 3)
   });
 });
