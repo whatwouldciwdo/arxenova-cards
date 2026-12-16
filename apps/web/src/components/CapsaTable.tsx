@@ -470,13 +470,43 @@ export function CapsaTable() {
   const seatBottomSpectated = isWaitingSpectator ? state.seats[0] ?? null : null;
   const mySeat = !isWaitingSpectator ? state.seats[mySeatIdx] ?? null : null;
 
+  const tablePlayRelSeat = state.tablePlay
+    ? (state.tablePlay.seatIndex - mySeatIdx + 4) % 4
+    : null;
+
+  const isFrontComboPlay = Boolean(
+    state.tablePlay &&
+      state.tablePlay.combo.type !== 'SINGLE' &&
+      state.tablePlay.combo.type !== 'PAIR',
+  );
+
   const throwDirectionClass = (() => {
-    if (!state.tablePlay) return '';
-    const rel = (state.tablePlay.seatIndex - mySeatIdx + 4) % 4;
-    if (rel === 0) return 'throw-from-bottom';
-    if (rel === 1) return 'throw-from-right';
-    if (rel === 2) return 'throw-from-top';
+    if (tablePlayRelSeat === null) return '';
+    if (tablePlayRelSeat === 0) return 'throw-from-bottom';
+    if (tablePlayRelSeat === 1) return 'throw-from-right';
+    if (tablePlayRelSeat === 2) return 'throw-from-top';
     return 'throw-from-left';
+  })();
+
+  const frontComboPositionClass = (() => {
+    if (tablePlayRelSeat === 0) {
+      return compact
+        ? 'bottom-[42px] left-1/2 -translate-x-1/2'
+        : 'bottom-[64px] left-1/2 -translate-x-1/2';
+    }
+    if (tablePlayRelSeat === 1) {
+      return compact
+        ? 'right-[54px] top-1/2 -translate-y-1/2'
+        : 'right-[86px] top-1/2 -translate-y-1/2';
+    }
+    if (tablePlayRelSeat === 2) {
+      return compact
+        ? 'top-[40px] left-1/2 -translate-x-1/2'
+        : 'top-[62px] left-1/2 -translate-x-1/2';
+    }
+    return compact
+      ? 'left-[54px] top-1/2 -translate-y-1/2'
+      : 'left-[86px] top-1/2 -translate-y-1/2';
   })();
 
   const tablePlayRenderKey = state.tablePlay
@@ -1182,7 +1212,7 @@ export function CapsaTable() {
             } ${compact ? 'rounded-[94px] px-8 py-2' : 'rounded-[238px] px-14 py-6'}`}
           >
             {/* Subtle Center Table Label positioned cleanly below Top Seat capsule */}
-            {!compact && (
+            {!compact && !(isFrontComboPlay && tablePlayRelSeat === 2) && (
               <p className="absolute top-[54px] left-1/2 -translate-x-1/2 text-[10px] font-bold uppercase tracking-widest text-white/45 pointer-events-none whitespace-nowrap">
                 {activeRoom.name}
                 {state.config.jokerEnabled ? ' • JOKER' : ''}
@@ -1397,34 +1427,90 @@ export function CapsaTable() {
                 </div>
               )
             ) : state.tablePlay ? (
-              <div className="flex flex-col items-center gap-1">
-                <div
-                  className={`flex items-center gap-1.5 font-bold text-[#74c0fc] ${
-                    compact ? 'text-[10px]' : 'text-xs'
-                  }`}
-                >
-                  <span>{formatComboLabel(state.tablePlay.combo.type)}</span>
-                  <span className="text-white/60 font-normal">
-                    • {state.seats[state.tablePlay.seatIndex]?.displayName}
-                  </span>
+              isFrontComboPlay ? (
+                <>
+                  {/* Subtle center turn readout while the active combo is fanned in front of its player */}
+                  <p className={`font-semibold text-white/45 pointer-events-none ${compact ? 'text-[10px]' : 'text-xs'}`}>
+                    {isMyTurn
+                      ? t.yourTurn
+                      : `Giliran ${state.seats[state.currentTurnSeat]?.displayName ?? ''}`}
+                  </p>
+
+                  {/* Non-Pair Combo fanned directly in front of the player who slammed it (New Big2 style) */}
+                  <div
+                    className={`absolute z-20 flex flex-col items-center gap-1 pointer-events-none ${frontComboPositionClass}`}
+                  >
+                    <div
+                      className={`inline-flex items-center gap-1.5 rounded-full bg-[#242e42]/88 border border-white/15 font-bold text-[#74c0fc] shadow-sm whitespace-nowrap ${
+                        compact ? 'px-2 py-0.5 text-[9px]' : 'px-2.5 py-0.5 text-[11px]'
+                      }`}
+                    >
+                      <span className="text-[#ffe399] font-extrabold">
+                        {formatComboLabel(state.tablePlay.combo.type)}
+                      </span>
+                      <span className="text-white/75 font-semibold">
+                        • {state.seats[state.tablePlay.seatIndex]?.displayName}
+                      </span>
+                    </div>
+                    <div
+                      key={tablePlayRenderKey}
+                      className={`flex items-end justify-center ${throwDirectionClass}`}
+                    >
+                      {state.tablePlay.combo.cards.map((cid, idx, arr) => {
+                        const mid = (arr.length - 1) / 2;
+                        const angle = arr.length >= 3 ? (idx - mid) * 3.5 : 0;
+                        const arcY = arr.length >= 3 ? Math.abs(idx - mid) * 2 : 0;
+                        return (
+                          <div
+                            key={cid}
+                            style={{
+                              transform: `rotate(${angle}deg) translateY(${arcY}px)`,
+                            }}
+                            className={idx > 0 ? (compact ? '-ml-3' : '-ml-3.5') : ''}
+                          >
+                            <PlayingCard
+                              cardId={cid}
+                              size={compact ? 'xs' : 'sm'}
+                              cardStyle={cardStyle}
+                              fourColor={fourColorDeck}
+                            />
+                          </div>
+                        );
+                      })}
+                    </div>
+                  </div>
+                </>
+              ) : (
+                /* SINGLE & PAIR stay cleanly centered on the felt */
+                <div className="flex flex-col items-center gap-1">
+                  <div
+                    className={`flex items-center gap-1.5 font-bold text-[#74c0fc] ${
+                      compact ? 'text-[10px]' : 'text-xs'
+                    }`}
+                  >
+                    <span>{formatComboLabel(state.tablePlay.combo.type)}</span>
+                    <span className="text-white/60 font-normal">
+                      • {state.seats[state.tablePlay.seatIndex]?.displayName}
+                    </span>
+                  </div>
+                  <div
+                    key={tablePlayRenderKey}
+                    className={`flex items-center justify-center ${
+                      compact ? 'gap-1' : 'gap-1.5 sm:gap-2'
+                    } ${throwDirectionClass}`}
+                  >
+                    {state.tablePlay.combo.cards.map((cid) => (
+                      <PlayingCard
+                        key={cid}
+                        cardId={cid}
+                        size={compact ? 'sm' : 'md'}
+                        cardStyle={cardStyle}
+                        fourColor={fourColorDeck}
+                      />
+                    ))}
+                  </div>
                 </div>
-                <div
-                  key={tablePlayRenderKey}
-                  className={`flex items-center justify-center ${
-                    compact ? 'gap-1' : 'gap-1.5 sm:gap-2'
-                  } ${throwDirectionClass}`}
-                >
-                  {state.tablePlay.combo.cards.map((cid) => (
-                    <PlayingCard
-                      key={cid}
-                      cardId={cid}
-                      size={compact ? (state.tablePlay!.combo.cards.length >= 5 ? 'xs' : 'sm') : 'md'}
-                      cardStyle={cardStyle}
-                      fourColor={fourColorDeck}
-                    />
-                  ))}
-                </div>
-              </div>
+              )
             ) : (
               <div className="space-y-0.5">
                 <p className={`font-bold text-[#e6eeff] ${compact ? 'text-xs' : 'text-sm'}`}>
@@ -2887,8 +2973,6 @@ function getMissionCardTiles(type: CapsaRoundMissionType): string[] {
   switch (type) {
     case 'WIN_ROUND':
       return ['WIN'];
-    case 'PLAY_TRIPLE':
-      return ['7', '7', '7'];
     case 'PLAY_STRAIGHT':
       return ['5', '6', '7', '8', '9'];
     case 'PLAY_FLUSH':
@@ -2906,8 +2990,6 @@ function formatMissionLabel(type: CapsaRoundMissionType, lang: 'id' | 'en'): str
   switch (type) {
     case 'WIN_ROUND':
       return lang === 'id' ? 'Menang Ronde' : 'Win Round';
-    case 'PLAY_TRIPLE':
-      return 'Triple';
     case 'PLAY_STRAIGHT':
       return 'Straight';
     case 'PLAY_FLUSH':

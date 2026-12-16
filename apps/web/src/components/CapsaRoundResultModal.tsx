@@ -582,8 +582,6 @@ function formatMissionResultLabel(type: CapsaRoundMissionType, lang: 'id' | 'en'
   switch (type) {
     case 'WIN_ROUND':
       return lang === 'id' ? 'Menang Ronde' : 'Win Round';
-    case 'PLAY_TRIPLE':
-      return 'Triple';
     case 'PLAY_STRAIGHT':
       return 'Straight';
     case 'PLAY_FLUSH':

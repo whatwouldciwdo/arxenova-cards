@@ -53,13 +53,12 @@ interface MissionCatalogEntry {
 }
 
 const MISSION_CATALOG: readonly MissionCatalogEntry[] = [
-  { type: 'WIN_ROUND', requiredCombo: null, multipliers: [2, 3], weight: 18 },
-  { type: 'PLAY_TRIPLE', requiredCombo: 'TRIPLE', multipliers: [2, 3], weight: 15 },
-  { type: 'PLAY_STRAIGHT', requiredCombo: 'STRAIGHT', multipliers: [2, 3, 4], weight: 20 },
-  { type: 'PLAY_FLUSH', requiredCombo: 'FLUSH', multipliers: [2, 3, 4], weight: 20 },
-  { type: 'PLAY_FULL_HOUSE', requiredCombo: 'FULL_HOUSE', multipliers: [3, 4], weight: 14 },
-  { type: 'PLAY_FOUR_OF_A_KIND', requiredCombo: 'FOUR_OF_A_KIND', multipliers: [3, 4, 5], weight: 9 },
-  { type: 'PLAY_STRAIGHT_FLUSH', requiredCombo: 'STRAIGHT_FLUSH', multipliers: [4, 5], weight: 4 },
+  { type: 'WIN_ROUND', requiredCombo: null, multipliers: [2, 3], weight: 20 },
+  { type: 'PLAY_STRAIGHT', requiredCombo: 'STRAIGHT', multipliers: [2, 3, 4], weight: 24 },
+  { type: 'PLAY_FLUSH', requiredCombo: 'FLUSH', multipliers: [2, 3, 4], weight: 24 },
+  { type: 'PLAY_FULL_HOUSE', requiredCombo: 'FULL_HOUSE', multipliers: [3, 4], weight: 16 },
+  { type: 'PLAY_FOUR_OF_A_KIND', requiredCombo: 'FOUR_OF_A_KIND', multipliers: [3, 4, 5], weight: 11 },
+  { type: 'PLAY_STRAIGHT_FLUSH', requiredCombo: 'STRAIGHT_FLUSH', multipliers: [4, 5], weight: 5 },
 ];
 
 /**

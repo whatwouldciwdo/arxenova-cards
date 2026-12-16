@@ -71,7 +71,6 @@ export type BotDifficulty = 'easy' | 'medium' | 'hard';
 
 export type CapsaRoundMissionType =
   | 'WIN_ROUND'
-  | 'PLAY_TRIPLE'
   | 'PLAY_STRAIGHT'
   | 'PLAY_FLUSH'
   | 'PLAY_FULL_HOUSE'
