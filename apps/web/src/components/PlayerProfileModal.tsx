@@ -1,3 +1,4 @@
+// coded by : arxenovasocial.com
 import { useEffect, useState } from 'react';
 import { createPortal } from 'react-dom';
 import {
@@ -229,7 +230,6 @@ export function PlayerProfileModal({
           compact ? 'p-3.5 space-y-2.5' : 'p-5 space-y-4'
         }`}
       >
-        {/* Header */}
         <div className="flex items-center justify-between gap-2">
           <div className="flex items-center gap-3 min-w-0">
             <div className="relative shrink-0">
@@ -304,7 +304,6 @@ export function PlayerProfileModal({
           </button>
         </div>
 
-        {/* Chips Pill */}
         <div className="rounded-2xl bg-[#242e42]/80 border border-white/12 px-3 py-2 flex items-center justify-between">
           <span className="text-[11px] font-bold text-[#bfd0f0]">
             {lang === 'id' ? 'Saldo Chip' : 'Chip Balance'}
@@ -315,7 +314,6 @@ export function PlayerProfileModal({
           </span>
         </div>
 
-        {/* Throwable Tabletop Props Bar (available in both Capsa & Hold'em against humans & bots) */}
         {!isMe && Boolean(activeRoom || activeHoldemRoom) && (
           <div className="rounded-2xl bg-[#242e42]/80 border border-white/12 px-3 py-2 space-y-1.5">
             <div className="flex items-center justify-between">
@@ -352,7 +350,6 @@ export function PlayerProfileModal({
           </div>
         )}
 
-        {/* Body */}
         {target.isBot ? (
           <p className="rounded-2xl bg-[#242e42]/65 border border-white/10 p-3 text-xs text-white/75 text-center leading-relaxed">
             {lang === 'id'
@@ -369,7 +366,6 @@ export function PlayerProfileModal({
           </p>
         ) : profile ? (
           <>
-            {/* EXP Progress Bar */}
             <div className="rounded-2xl bg-[#242e42]/80 border border-white/12 px-3 py-2 space-y-1">
               <div className="flex items-center justify-between text-[10px]">
                 <span className="font-black text-white">Lv.{xpProgress.level}</span>
@@ -386,7 +382,6 @@ export function PlayerProfileModal({
               </div>
             </div>
 
-            {/* Join Friend's Table Banner (when viewer is in Lobby and player is in a table) */}
             {!isMe && !activeRoom && profile.currentRoom && profile.currentRoom.canJoin && (
               <div className="rounded-2xl bg-[#5bb8f6]/12 border border-[#6cbcf2]/40 px-3 py-2 flex items-center justify-between gap-2">
                 <div className="min-w-0">
@@ -421,7 +416,6 @@ export function PlayerProfileModal({
               </div>
             )}
 
-            {/* Stats Grid */}
             <div className="grid grid-cols-2 gap-2">
               <MiniStat
                 compact={compact}
@@ -453,7 +447,6 @@ export function PlayerProfileModal({
               />
             </div>
 
-            {/* Social Actions */}
             {!isMe && (
               <div className="space-y-2 pt-1">
                 {profile.friendshipStatus === 'none' && (

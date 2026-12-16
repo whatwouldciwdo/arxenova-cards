@@ -1,3 +1,4 @@
+// coded by : arxenovasocial.com
 import { CSSProperties, FormEvent, useEffect, useMemo, useRef, useState } from 'react';
 import {
   HoldemActionType,
@@ -103,7 +104,6 @@ export function HoldemTable() {
   const [reportDetails, setReportDetails] = useState('');
   const [reportBusy, setReportBusy] = useState(false);
 
-  // Dealing animation, street callout banner, and Showdown chip-flight animation
   const [isDealing, setIsDealing] = useState(false);
   const lastDealtHandRef = useRef<number>(0);
   const dealTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -206,7 +206,6 @@ export function HoldemTable() {
     }
   }, [state?.phase, state?.lastResult]);
 
-  // Keep bet slider aligned to legal min..max
   useEffect(() => {
     if (!legal) return;
     if (legal.canBet || legal.canRaise) {
@@ -289,7 +288,6 @@ export function HoldemTable() {
     for (const s of state.seats) opponentSeats.push(s);
   }
 
-  // Responsive density tiers so 2–9 players fit cleanly from 667×375 phones up to 1920×1080 desktops
   const isDenseTable = opponentSeats.length >= 6;
   const ultraCompact = compact && (viewport.height <= 430 || viewport.width < 820);
   const boardCardSize: 'xs' | 'sm' | 'md' = ultraCompact ? 'xs' : compact ? 'sm' : 'md';
@@ -400,7 +398,6 @@ export function HoldemTable() {
     }
   }
 
-  // Desktop keyboard shortcuts
   keyHandlerRef.current = (e: KeyboardEvent) => {
     if (e.metaKey || e.ctrlKey || e.altKey) return;
     const el = e.target as HTMLElement | null;
@@ -509,7 +506,6 @@ export function HoldemTable() {
         isSlate ? 'slate-room-bg' : 'emerald-room-bg'
       }`}
     >
-      {/* TOP-LEFT SCULPTED PETAL CLUSTER (Reference UI: Menu, Home, High Hand / Rankings, History) */}
       <div
         className={`fixed z-30 flex flex-col items-start ${
           compact ? 'top-2 left-2 gap-1' : 'top-3.5 left-3.5 gap-1.5'
@@ -591,7 +587,6 @@ export function HoldemTable() {
         </button>
       </div>
 
-      {/* SETTINGS POPOVER */}
       {menuOpen && (
         <div
           role="dialog"
@@ -714,7 +709,6 @@ export function HoldemTable() {
         </div>
       )}
 
-      {/* RECONNECTING BANNER */}
       {(reconnecting || !socketConnected) && (
         <div
           role="status"
@@ -730,7 +724,6 @@ export function HoldemTable() {
         </div>
       )}
 
-      {/* TOP-RIGHT CLUSTER (Compact Invite / Code / Blinds + Reference Exit Door Orb) */}
       <div
         className={`fixed z-30 flex items-center gap-1.5 ${
           compact ? 'top-2 right-2' : 'top-3.5 right-3.5 gap-2'
@@ -781,7 +774,6 @@ export function HoldemTable() {
           </span>
         </div>
 
-        {/* Reference Top-Right Sculpted Door Exit Button */}
         <button
           type="button"
           onClick={() => void leaveRoom()}
@@ -809,7 +801,6 @@ export function HoldemTable() {
         </button>
       </div>
 
-      {/* MAIN OVAL POKER TABLE STAGE (Dedicated clean lane away from left cluster & right bet console!) */}
       <main
         className={`h-full w-full flex items-center justify-center safe-area-x ${
           compact
@@ -830,13 +821,11 @@ export function HoldemTable() {
               : 'max-w-[980px] max-h-[540px] rounded-[235px] p-5 sm:p-6'
           }`}
         >
-          {/* INNER MATTE FELT */}
           <div
             className={`relative w-full h-full flex flex-col items-center justify-center text-center ${
               isSlate ? 'slate-table-felt' : 'emerald-table-felt'
             } ${compact ? 'rounded-[98px] px-4 py-1.5 gap-1' : 'rounded-[214px] px-10 py-4 gap-2'}`}
           >
-            {/* Smooth FLOP / TURN / RIVER Callout */}
             {streetBanner && !isCountingDown && (
               <div
                 key={streetBanner.key}
@@ -850,7 +839,6 @@ export function HoldemTable() {
               </div>
             )}
 
-            {/* Countdown Overlay */}
             {isCountingDown && (
               <div className="absolute inset-0 z-30 glass-panel rounded-[inherit] flex flex-col items-center justify-center gap-1">
                 <span className="text-xs font-extrabold uppercase tracking-widest text-[#74c0fc]">
@@ -862,7 +850,6 @@ export function HoldemTable() {
               </div>
             )}
 
-            {/* WAITING LOBBY CONTROLS */}
             {state.phase === 'WAITING' ? (
               <div className={compact ? 'space-y-1.5' : 'space-y-3'}>
                 <p className={`font-extrabold text-[#f1f5ff] ${compact ? 'text-xs' : 'text-base'}`}>
@@ -923,13 +910,11 @@ export function HoldemTable() {
                 )}
               </div>
             ) : (
-              /* ACTIVE POKER FELT: Minimalist TOTAL POT + 5 Community Cards + My Hole Cards INSIDE Bottom Felt */
               <div
                 className={`flex flex-col items-center justify-center ${
                   compact ? '-mt-5 gap-1' : '-mt-7 gap-2'
                 }`}
               >
-                {/* Reference-style Clean TOTAL POT Label */}
                 <div className="flex flex-col items-center gap-0.5">
                   <p
                     className={`font-bold uppercase tracking-[0.14em] text-[#c7d6f2]/80 ${
@@ -955,7 +940,6 @@ export function HoldemTable() {
                   )}
                 </div>
 
-                {/* 5 COMMUNITY CARDS (3D Flop / Turn / River Flip!) */}
                 <div
                   className={`poker-perspective flex items-center justify-center ${
                     ultraCompact ? 'gap-1' : compact ? 'gap-1.5' : 'gap-2.5'
@@ -998,7 +982,6 @@ export function HoldemTable() {
               </div>
             )}
 
-            {/* SHOWDOWN RESULT STRIP (Floating cleanly above the board so community & hole cards never shift or collide) */}
             {state.phase === 'SHOWDOWN' && state.lastResult && !isCountingDown && (
               <div
                 className={`absolute left-1/2 -translate-x-1/2 glass-panel rounded-2xl border border-[#63e6be]/55 flex items-center justify-between gap-2 animate-show-reveal z-30 shadow-xl ${
@@ -1038,14 +1021,12 @@ export function HoldemTable() {
               </div>
             )}
 
-            {/* PLAYER'S OWN 2 HOLE CARDS + DEALER COIN + STREET BET CHIP INSIDE BOTTOM FELT (Reference Seat 1!) */}
             {!isWaitingSpectator && mySeat && state.phase !== 'WAITING' && (
               <div
                 className={`absolute left-1/2 -translate-x-1/2 flex items-end justify-center gap-2 z-20 ${
                   compact ? 'bottom-3' : 'bottom-6 gap-3'
                 }`}
               >
-                {/* Left of My Cards: Warm Peach Dealer Coin 'D' / Blind Pill */}
                 <div className="flex flex-col items-center gap-1 pb-1">
                   {mySeatIdx !== null && state.dealerSeat === mySeatIdx && state.handNumber > 0 && (
                     <span
@@ -1066,7 +1047,6 @@ export function HoldemTable() {
                     )}
                 </div>
 
-                {/* My 2 Hole Cards with 3D Flip Deal Animation */}
                 {state.myHoleCards.length === 2 && (
                   <div className="poker-perspective flex flex-col items-center gap-0.5">
                     {state.myBestHand && !mySeat.hasFolded && (
@@ -1106,7 +1086,6 @@ export function HoldemTable() {
                   </div>
                 )}
 
-                {/* Right of My Cards: My Street Bet Chip Stack (Reference: "350 [chip]") */}
                 {mySeat.currentBet > 0 && (
                   <div className="pb-1">
                     <BetChipBadge amount={mySeat.currentBet} compact={compact} />
@@ -1116,7 +1095,6 @@ export function HoldemTable() {
             )}
           </div>
 
-          {/* Smooth Hole-Card Dealing Animation from Center Deck to Every Active Seat */}
           {isDealing && !isCountingDown && (
             <HoldemDealingOverlay
               targets={[
@@ -1126,7 +1104,6 @@ export function HoldemTable() {
             />
           )}
 
-          {/* Golden Winning Pot Chips Flying from Center Pot to Winner Seat(s) */}
           {potFlightResult && !isCountingDown && (
             <HoldemChipFlightOverlay
               result={potFlightResult}
@@ -1136,7 +1113,6 @@ export function HoldemTable() {
             />
           )}
 
-          {/* Real-time Throwable Props Flight + Impact Overlay */}
           <TableThrowOverlay
             throws={tableThrows}
             compact={compact}
@@ -1148,7 +1124,6 @@ export function HoldemTable() {
             }}
           />
 
-          {/* MY AVATAR ORB PERCHED ON BOTTOM CENTER OF THE OVAL RAIL (Reference Seat 1!) */}
           {!isWaitingSpectator && mySeat && (
             <div className="absolute left-1/2 -translate-x-1/2 top-[99%] -translate-y-1/2 z-30 flex flex-col items-center">
               {avatarBubbles[user.id] && (
@@ -1195,7 +1170,6 @@ export function HoldemTable() {
             </div>
           )}
 
-          {/* CIRCULAR GRADIENT COUNTDOWN TIMER RING BESIDE SEAT 1 (Reference "00" ring!) */}
           {!isWaitingSpectator && mySeat && (
             <div
               className={`absolute z-30 flex items-center gap-1.5 ${
@@ -1234,7 +1208,6 @@ export function HoldemTable() {
             </div>
           )}
 
-          {/* OPPONENT SEATS PERCHED AROUND OVAL RAIL */}
           {opponentSeats.map((seat, idx) => {
             const coords = getOpponentSeatPosition(opponentSeats.length, idx);
             const isActive =
@@ -1295,7 +1268,6 @@ export function HoldemTable() {
         </div>
       </main>
 
-      {/* BOTTOM-LEFT HUD (Reference UI: Chat Orb + Recessed Chip Vault + Claymorphic Mint '+' Top-Up) */}
       <div
         className={`fixed z-30 flex items-center gap-2 ${
           compact ? 'bottom-2 left-2' : 'bottom-3.5 left-4 gap-3'
@@ -1337,7 +1309,6 @@ export function HoldemTable() {
           onSend={(rx) => void sendChat(rx, true)}
         />
 
-        {/* Reference Chip Stack Pill with Attached Claymorphic '+' Top-Up Button */}
         <div
           className={`flex items-center rounded-2xl bg-[#273247]/78 border border-white/14 shadow-lg overflow-hidden ${
             compact ? 'h-9 pl-2' : 'h-11 pl-3'
@@ -1381,7 +1352,6 @@ export function HoldemTable() {
         </div>
       </div>
 
-      {/* BOTTOM-RIGHT SCULPTED POKER BETTING CONSOLE (Reference UI: Bet Box + Rainbow Slider + MIN/1/2/POT/MAX + Fold/CHECK/CALL/Raise!) */}
       <div
         className={`fixed z-30 flex flex-col items-end ${
           compact ? 'bottom-2 right-2 w-[174px] gap-1.5' : 'bottom-3.5 right-4 w-[248px] gap-2'
@@ -1415,7 +1385,6 @@ export function HoldemTable() {
           </div>
         ) : (
           <>
-            {/* Status pill above console when waiting for another seat OR glowing YOUR TURN */}
             {isMyTurn ? (
               <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-[#63e6be]/20 border border-[#63e6be]/75 text-[#98f0e0] text-[9px] font-black uppercase tracking-wider animate-pulse">
                 <span className="w-1.5 h-1.5 rounded-full bg-[#63e6be]" />
@@ -1432,7 +1401,6 @@ export function HoldemTable() {
               </span>
             ) : null}
 
-            {/* Upper Frosted Bet Display + Cyan-to-Pink Gradient Slider */}
             <div
               className={`poker-console-box w-full rounded-2xl flex flex-col items-center justify-center transition-opacity ${
                 compact ? 'px-2.5 py-2 gap-1.5' : 'px-4 py-3 gap-2.5'
@@ -1463,7 +1431,6 @@ export function HoldemTable() {
               />
             </div>
 
-            {/* Middle Row: 4 Frosted Quick-Bet Preset Keys (MIN | 1/2 | POT | MAX) */}
             <div className={`w-full grid grid-cols-4 ${compact ? 'gap-1' : 'gap-1.5'}`}>
               {(
                 [
@@ -1487,13 +1454,11 @@ export function HoldemTable() {
               ))}
             </div>
 
-            {/* Bottom Row: 4 Primary Action Keys (Coral-Pink Fold | CHECK | CALL | Mint-Blue Bet/Raise) */}
             <div
               className={`w-full grid grid-cols-4 rounded-2xl ${
                 compact ? 'gap-1' : 'gap-1.5'
               } ${isMyTurn ? 'p-0.5 animate-poker-turn-pulse' : ''}`}
             >
-              {/* Fold (Coral-Pink Arrow Pill matching reference) */}
               <button
                 type="button"
                 data-sfx="none"
@@ -1516,7 +1481,6 @@ export function HoldemTable() {
                 {!compact && <span className="text-[8px] opacity-90 mt-0.5">FOLD</span>}
               </button>
 
-              {/* CHECK Key */}
               <button
                 type="button"
                 data-sfx="none"
@@ -1530,7 +1494,6 @@ export function HoldemTable() {
                 <span>CHECK</span>
               </button>
 
-              {/* CALL Key */}
               <button
                 type="button"
                 data-sfx="none"
@@ -1549,7 +1512,6 @@ export function HoldemTable() {
                 )}
               </button>
 
-              {/* BET / RAISE / ALL-IN (Claymorphic Mint-to-Blue Arrow Pill matching reference) */}
               <button
                 type="button"
                 data-sfx="none"
@@ -1595,7 +1557,6 @@ export function HoldemTable() {
         )}
       </div>
 
-      {/* HAND HISTORY DRAWER */}
       {historyOpen && (
         <aside
           aria-label="Hand History"
@@ -1651,7 +1612,6 @@ export function HoldemTable() {
         </aside>
       )}
 
-      {/* FLOATING CHAT DRAWER */}
       {chatOpen && (
         <aside
           aria-label="Poker Chat"
@@ -1705,7 +1665,6 @@ export function HoldemTable() {
         </aside>
       )}
 
-      {/* TOP-UP MODAL */}
       {topUpOpen && mySeat && (
         <div
           role="dialog"
@@ -1761,7 +1720,6 @@ export function HoldemTable() {
         </div>
       )}
 
-      {/* POKER HAND RANKINGS QUICK REFERENCE */}
       {rankingsOpen && (
         <div
           role="dialog"
@@ -1799,7 +1757,6 @@ export function HoldemTable() {
         </div>
       )}
 
-      {/* KEYBOARD SHORTCUTS MODAL */}
       {shortcutsOpen && (
         <div
           role="dialog"
@@ -1844,7 +1801,6 @@ export function HoldemTable() {
         </div>
       )}
 
-      {/* REPORT PLAYER MODAL */}
       {reportTarget && (
         <div
           role="dialog"
@@ -1919,9 +1875,6 @@ export function HoldemTable() {
   );
 }
 
-/**
- * Inward street bet chip pill (matching reference: stacked chip icon + amount).
- */
 function BetChipBadge({ amount, compact }: { amount: number; compact: boolean }) {
   return (
     <span
@@ -1941,13 +1894,6 @@ function BetChipBadge({ amount, compact }: { amount: number; compact: boolean })
   );
 }
 
-/**
- * Reference-styled Opponent Seat Orb perched directly on the oval rail:
- * - Circular framed avatar + seat number / name + stack
- * - Two subtle glowing mint dots when holding active hole cards
- * - Reference action ribbon (CHECK pink, FOLD blue, RAISE/BET gold) across bottom edge
- * - Inward bet chip stack & revealed showdown cards cleanly facing toward the center felt!
- */
 function PokerSeatOrb({
   seat,
   seatNumber,
@@ -2010,7 +1956,6 @@ function PokerSeatOrb({
     }
   })();
 
-  // Determine inward offset direction toward table center (50, 50) for bet chips & showdown cards
   const inwardClass =
     coords.y <= 20
       ? 'top-full left-1/2 -translate-x-1/2 mt-1.5'
@@ -2020,7 +1965,6 @@ function PokerSeatOrb({
           ? 'left-full top-1/2 -translate-y-1/2 ml-2'
           : 'right-full top-1/2 -translate-y-1/2 mr-2';
 
-  // Ultra-slim horizontal pill mode for 7–9 player tables on phones (~42px tall -> zero overlap!)
   if (compact && dense) {
     return (
       <div className="relative flex flex-col items-center">
@@ -2105,12 +2049,10 @@ function PokerSeatOrb({
 
   return (
     <div className="relative flex flex-col items-center">
-      {/* Subtle Seat Number & Name above orb */}
       <span className="text-[9px] font-semibold text-white/65 leading-none mb-0.5 truncate max-w-[92px]">
         {seatNumber} • {seat.displayName}
       </span>
 
-      {/* Circular Framed Avatar Orb Perched on Rail */}
       <button
         type="button"
         onClick={onOpenProfile}
@@ -2137,7 +2079,6 @@ function PokerSeatOrb({
           <span className="text-[#eef3ff]">{seat.avatar}</span>
         )}
 
-        {/* Dealer Coin / SB / BB */}
         {isDealer ? (
           <span className="poker-dealer-coin absolute -top-1 -right-1 w-4 h-4 rounded-full text-[9px] font-black flex items-center justify-center">
             D
@@ -2148,7 +2089,6 @@ function PokerSeatOrb({
           </span>
         ) : null}
 
-        {/* Reference-Style Action Ribbon across bottom edge of avatar orb */}
         {isWinner && wonAmount > 0 ? (
           <span className="animate-poker-action-pop absolute -bottom-2 px-2 py-0.5 rounded-full bg-[#12382c] border border-[#63e6be] text-[#63e6be] text-[8px] font-black whitespace-nowrap shadow">
             +{formatShortChips(wonAmount)}
@@ -2163,12 +2103,10 @@ function PokerSeatOrb({
         ) : null}
       </button>
 
-      {/* Compact Stack Readout below ribbon */}
       <span className="mt-2.5 px-2 py-[2px] rounded-full bg-[#242e42]/80 border border-white/10 text-[9px] font-bold text-[#8be8e5] tabular-nums">
         {formatShortChips(seat.stack)}
       </span>
 
-      {/* INWARD FELT ELEMENTS (Reference: 2 Green Active-Card Dots, Bet Chip Stack, or Showdown Revealed Cards!) */}
       <div className={`pointer-events-none absolute flex flex-col items-center gap-1 ${inwardClass}`}>
         {seat.hasCards && !seat.hasFolded && !seat.revealedCards && (
           <div className="flex items-center gap-1" aria-hidden="true">
@@ -2331,11 +2269,6 @@ function MiniPokerPill({ cardId }: { cardId: StandardCardId }) {
   );
 }
 
-/**
- * Clean clockwise oval rail coordinates (% left, % top) for 1..9 seats.
- * 5 opponents (6-Max) matches the exact reference seat geometry:
- * Seat 2 (mid-left), Seat 3 (top-left), Seat 4 (top-center), Seat 5 (top-right), Seat 6 (mid-right).
- */
 function getOpponentSeatPosition(count: number, idx: number): { x: number; y: number } {
   const presets: Record<number, Array<{ x: number; y: number }>> = {
     1: [{ x: 50, y: 1 }],

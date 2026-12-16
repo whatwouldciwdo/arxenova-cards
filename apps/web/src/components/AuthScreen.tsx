@@ -1,3 +1,4 @@
+// coded by : arxenovasocial.com
 import { FormEvent, useState } from 'react';
 import { api } from '../lib/api';
 import { copy } from '../lib/i18n';
@@ -100,7 +101,6 @@ export function AuthScreen() {
         isSlate ? 'slate-room-bg' : 'emerald-room-bg'
       }`}
     >
-      {/* Atmospheric Softly Blurred Oval Card-Table Backdrop (matches reference) */}
       <div className="pointer-events-none absolute inset-0 overflow-hidden" aria-hidden="true">
         <div className="absolute inset-0 flex items-center justify-center blur-[22px] scale-105 opacity-75">
           <div
@@ -110,14 +110,12 @@ export function AuthScreen() {
                 : 'border-[#143d2f] bg-[#0c2e22]/85'
             } shadow-[0_30px_90px_rgba(10,16,28,0.7)]`}
           >
-            {/* Soft bokeh player seat glows around the oval */}
             <span className="absolute -top-6 left-[24%] w-16 h-16 rounded-full bg-[#e8b896]/45" />
             <span className="absolute -top-6 right-[24%] w-16 h-16 rounded-full bg-[#e8b896]/45" />
             <span className="absolute top-[42%] -left-7 w-16 h-16 rounded-full bg-[#ff7aa2]/45" />
             <span className="absolute top-[42%] -right-7 w-16 h-16 rounded-full bg-[#74c0fc]/45" />
             <span className="absolute -bottom-6 left-[22%] w-16 h-16 rounded-full bg-[#63e6be]/45" />
             <span className="absolute -bottom-6 right-[22%] w-16 h-16 rounded-full bg-[#b197fc]/45" />
-            {/* Soft glowing table chips & cards bokeh */}
             <span className="absolute top-[30%] left-[22%] w-10 h-14 rounded-lg bg-[#b197fc]/45" />
             <span className="absolute top-[28%] right-[24%] w-10 h-14 rounded-lg bg-[#63e6be]/40" />
             <span className="absolute bottom-[28%] left-[38%] w-12 h-16 rounded-lg bg-[#5bb8f6]/40" />
@@ -133,7 +131,6 @@ export function AuthScreen() {
         />
       </div>
 
-      {/* Minimal Floating Top-Right Utility Controls */}
       <div
         className={`fixed z-20 flex items-center gap-1.5 ${
           compact ? 'top-2 right-2.5' : 'top-4 right-5'
@@ -188,20 +185,17 @@ export function AuthScreen() {
         </div>
       </div>
 
-      {/* Centered Vertical Composition (Emblem -> Airy Title -> Frosted Auth Card) */}
       <main
         className={`relative z-10 w-full flex flex-col items-center justify-center px-3 safe-area-x ${
           compact ? 'gap-1.5' : 'gap-4'
         }`}
       >
-        {/* Top Orbital Circular Brand Crest */}
         <div className="flex flex-col items-center">
           <div
             className={`relative flex items-center justify-center ${
               compact ? 'w-11 h-11' : 'w-16 h-16'
             }`}
           >
-            {/* Segmented tech orbital ring matching reference emblem */}
             <svg
               viewBox="0 0 80 80"
               className="absolute inset-0 w-full h-full text-white/70 drop-shadow-[0_2px_10px_rgba(140,185,255,0.35)]"
@@ -243,14 +237,12 @@ export function AuthScreen() {
           </h1>
         </div>
 
-        {/* Centered Frosted Glass Card with Recessed CTA Footer */}
         <form
           onSubmit={handleSubmit}
           className={`ref-glass-card rounded-2xl w-full overflow-hidden ${
             compact ? 'max-w-[460px]' : 'max-w-[400px]'
           }`}
         >
-          {/* Upper Form Area */}
           <div className={compact ? 'px-4 pt-2.5 pb-2 space-y-2' : 'px-6 pt-5 pb-4 space-y-3.5'}>
             {pendingJoinCode && (
               <div className="rounded-xl bg-[#63e6be]/16 border border-[#63e6be]/50 px-3 py-1.5 flex items-center justify-between gap-2 text-[11px] text-[#dffef3]">
@@ -272,7 +264,6 @@ export function AuthScreen() {
               </div>
             )}
 
-            {/* Subtle Mode Switcher Pills */}
             <div className="flex items-center justify-center gap-1 rounded-full bg-[#263147]/55 border border-white/10 p-0.5">
               {(
                 [
@@ -307,7 +298,6 @@ export function AuthScreen() {
               </div>
             )}
 
-            {/* LOGIN FORM (Username or Email + Password) */}
             {mode === 'login' && (
               <div className={compact ? 'space-y-1.5' : 'space-y-3'}>
                 <div>
@@ -372,7 +362,6 @@ export function AuthScreen() {
               </div>
             )}
 
-            {/* REGISTER FORM (Username + Display Name + Email + Password) */}
             {mode === 'register' && (
               <div className={compact ? 'space-y-1.5' : 'space-y-2.5'}>
                 <div className="grid grid-cols-2 gap-2">
@@ -481,7 +470,6 @@ export function AuthScreen() {
               </div>
             )}
 
-            {/* GUEST PLAY FORM */}
             {mode === 'guest' && (
               <div className={compact ? 'space-y-1.5' : 'space-y-3'}>
                 <div>
@@ -522,7 +510,6 @@ export function AuthScreen() {
             )}
           </div>
 
-          {/* Recessed Frosted Footer Bar with Glowing Centered CTA Button (exact reference layout) */}
           <div
             className={`bg-white/[0.06] border-t border-white/10 flex items-center justify-center ${
               compact ? 'py-2 px-4' : 'py-4 px-6'
@@ -542,7 +529,6 @@ export function AuthScreen() {
         </form>
       </main>
 
-      {/* Subtle Bottom Disclaimer */}
       <footer
         className={`fixed bottom-1.5 inset-x-0 text-center text-white/45 pointer-events-none px-4 ${
           compact ? 'text-[9px]' : 'text-[11px]'

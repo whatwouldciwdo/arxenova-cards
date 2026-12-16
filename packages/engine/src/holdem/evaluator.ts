@@ -1,3 +1,4 @@
+// coded by : arxenovasocial.com
 import { StandardCardId, Suit } from '../types/cards.js';
 import {
   EvaluatedHoldemHand,
@@ -50,9 +51,6 @@ function getSuit(cardId: StandardCardId): Suit {
   return cardId.slice(-1) as Suit;
 }
 
-/**
- * Evaluates an exact 5-card Texas Hold'em hand.
- */
 export function evaluateFiveCardHoldem(cards: readonly StandardCardId[]): EvaluatedHoldemHand {
   if (cards.length !== 5) {
     throw new Error(`evaluateFiveCardHoldem expects 5 cards, got ${cards.length}`);
@@ -75,13 +73,11 @@ export function evaluateFiveCardHoldem(cards: readonly StandardCardId[]): Evalua
     else rankCounts.set(c.rank, [c]);
   }
 
-  // Group counts sorted by (count DESC, rank DESC)
   const groups = [...rankCounts.entries()].sort((a, b) => {
     if (b[1].length !== a[1].length) return b[1].length - a[1].length;
     return b[0] - a[0];
   });
 
-  // Straight check (only possible when all 5 ranks are distinct)
   let straightHigh = 0;
   let isWheel = false;
   if (groups.length === 5) {
@@ -93,7 +89,6 @@ export function evaluateFiveCardHoldem(cards: readonly StandardCardId[]): Evalua
     if (r0 - r4 === 4) {
       straightHigh = r0;
     } else if (r0 === 14 && r1 === 5 && r2 === 4 && r3 === 3 && r4 === 2) {
-      // Wheel straight: A-2-3-4-5 (5-high)
       straightHigh = 5;
       isWheel = true;
     }
@@ -192,9 +187,6 @@ export function evaluateFiveCardHoldem(cards: readonly StandardCardId[]): Evalua
   };
 }
 
-/**
- * Evaluates the best 5-card Texas Hold'em hand from 5, 6, or 7 cards.
- */
 export function evaluateHoldemHand(cards: readonly StandardCardId[]): EvaluatedHoldemHand {
   const n = cards.length;
   if (n < 5 || n > 7) {
@@ -228,9 +220,6 @@ export function evaluateHoldemHand(cards: readonly StandardCardId[]): EvaluatedH
   return best!;
 }
 
-/**
- * Compares two evaluated Hold'em hands. Returns > 0 if `a` wins, < 0 if `b` wins, 0 for exact tie.
- */
 export function compareHoldemHands(a: EvaluatedHoldemHand, b: EvaluatedHoldemHand): number {
   return a.score - b.score;
 }
@@ -261,10 +250,6 @@ function encode5(cat: number, t0: number, t1 = 0, t2 = 0, t3 = 0, t4 = 0): numbe
   return ((((cat * 15 + t0) * 15 + t1) * 15 + t2) * 15 + t3) * 15 + t4;
 }
 
-/**
- * Ultra-fast O(n) 5-to-7-card Hold'em hand scorer for Monte Carlo equity simulations.
- * Produces the EXACT same comparable integer `score` as `evaluateHoldemHand(cards).score`.
- */
 export function fastScoreHoldemCards(cards: readonly StandardCardId[]): number {
   const rankCounts = new Int8Array(15);
   const suitCounts = new Int8Array(4);
@@ -282,7 +267,6 @@ export function fastScoreHoldemCards(cards: readonly StandardCardId[]): number {
     suitMasks[s] = suitMasks[s]! | bit;
   }
 
-  // 1. Check Flush / Straight Flush / Royal Flush
   let flushSuit = -1;
   for (let s = 0; s < 4; s++) {
     if (suitCounts[s]! >= 5) {
@@ -296,7 +280,6 @@ export function fastScoreHoldemCards(cards: readonly StandardCardId[]): number {
     if (sfHigh > 0) return encode5(8, sfHigh);
   }
 
-  // Gather rank groups descending
   let quadRank = 0;
   let trip1 = 0;
   let trip2 = 0;
@@ -316,7 +299,6 @@ export function fastScoreHoldemCards(cards: readonly StandardCardId[]): number {
     }
   }
 
-  // 2. Four of a Kind
   if (quadRank > 0) {
     let kicker = 0;
     for (let r = 14; r >= 2; r--) {
@@ -328,13 +310,11 @@ export function fastScoreHoldemCards(cards: readonly StandardCardId[]): number {
     return encode5(7, quadRank, kicker);
   }
 
-  // 3. Full House
   if (trip1 > 0 && (trip2 > 0 || pair1 > 0)) {
     const fhPair = Math.max(trip2, pair1);
     return encode5(6, trip1, fhPair);
   }
 
-  // 4. Flush
   if (flushSuit >= 0) {
     const fMask = suitMasks[flushSuit]!;
     let f0 = 0,
@@ -356,11 +336,9 @@ export function fastScoreHoldemCards(cards: readonly StandardCardId[]): number {
     return encode5(5, f0, f1, f2, f3, f4);
   }
 
-  // 5. Straight
   const stHigh = straightHighFromMask(rankMask);
   if (stHigh > 0) return encode5(4, stHigh);
 
-  // 6. Three of a Kind
   if (trip1 > 0) {
     let k1 = 0,
       k2 = 0;
@@ -376,7 +354,6 @@ export function fastScoreHoldemCards(cards: readonly StandardCardId[]): number {
     return encode5(3, trip1, k1, k2);
   }
 
-  // 7. Two Pair
   if (pair1 > 0 && pair2 > 0) {
     let kicker = 0;
     for (let r = 14; r >= 2; r--) {
@@ -388,7 +365,6 @@ export function fastScoreHoldemCards(cards: readonly StandardCardId[]): number {
     return encode5(2, pair1, pair2, kicker);
   }
 
-  // 8. One Pair
   if (pair1 > 0) {
     let k1 = 0,
       k2 = 0,
@@ -406,7 +382,6 @@ export function fastScoreHoldemCards(cards: readonly StandardCardId[]): number {
     return encode5(1, pair1, k1, k2, k3);
   }
 
-  // 9. High Card
   let h0 = 0,
     h1 = 0,
     h2 = 0,
@@ -426,9 +401,6 @@ export function fastScoreHoldemCards(cards: readonly StandardCardId[]): number {
   return encode5(0, h0, h1, h2, h3, h4);
 }
 
-/**
- * Lightweight preflop hand strength heuristic (0.0 .. 1.0) used for UI helper & Bot AI.
- */
 export function evaluatePreflopStrength(holeCards: readonly StandardCardId[]): number {
   if (holeCards.length !== 2) return 0.5;
   const r1 = getHoldemRankValue(holeCards[0]!);
@@ -439,13 +411,10 @@ export function evaluatePreflopStrength(holeCards: readonly StandardCardId[]): n
   const isPair = r1 === r2;
   const gap = high - low;
 
-  // Chen-inspired normalized strength mapped into [0.15, 0.99]
   let score = 0;
   if (isPair) {
-    // AA=14 -> ~0.98, 22 -> ~0.52
     score = 0.44 + ((high - 2) / 12) * 0.54;
   } else {
-    // High card contribution
     score = 0.14 + ((high - 2) / 12) * 0.36 + ((low - 2) / 12) * 0.24;
     if (suited) score += 0.08;
     if (gap === 1) score += 0.06;

@@ -1,3 +1,4 @@
+// coded by : arxenovasocial.com
 import { CSSProperties, useEffect, useRef, useState } from 'react';
 import type { TableThrowEvent, ThrowableItemId } from '@arxenova/engine';
 
@@ -19,9 +20,6 @@ export const THROWABLE_ITEMS: readonly ThrowableItemMeta[] = [
 export const CAPSA_QUICK_EMOTES = ['Hi~', 'Mantap!', 'Gas!', 'Aduh!', 'Banting!', 'GG!'] as const;
 export const HOLDEM_QUICK_EMOTES = ['Hi~', 'Nice Hand!', 'All-In?', 'Aduh!', 'Mantap!', 'GG!'] as const;
 
-/**
- * Custom crisp SVG game props for both the in-flight item and the on-avatar impact burst.
- */
 export function ThrowablePropSvg({
   item,
   impact = false,
@@ -151,9 +149,6 @@ export function ThrowablePropSvg({
   }
 }
 
-/**
- * Overlay mounted inside Capsa & Hold'em oval containers to animate flying props & on-avatar bursts.
- */
 export function TableThrowOverlay({
   throws,
   resolveCoords,
@@ -173,7 +168,6 @@ export function TableThrowOverlay({
         if (!to) return null;
         return (
           <div key={ev.id}>
-            {/* Flying prop across the oval table */}
             <div
               className="animate-prop-fly drop-shadow-[0_6px_12px_rgba(0,0,0,0.55)]"
               style={
@@ -188,7 +182,6 @@ export function TableThrowOverlay({
               <ThrowablePropSvg item={ev.item} size={compact ? 32 : 42} />
             </div>
 
-            {/* Impact burst directly on target seat */}
             <div
               className="animate-prop-impact drop-shadow-[0_6px_14px_rgba(0,0,0,0.6)]"
               style={{ left: `${to.x}%`, top: `${to.y}%` }}
@@ -202,9 +195,6 @@ export function TableThrowOverlay({
   );
 }
 
-/**
- * Compact speech bubble positioned beside an avatar whenever that player sends a quick reaction or short chat.
- */
 export function AvatarSpeechBubble({
   text,
   compact,
@@ -240,9 +230,6 @@ export function AvatarSpeechBubble({
   );
 }
 
-/**
- * Compact 1-tap quick reaction picker button placed right next to the Chat button.
- */
 export function QuickEmotePicker({
   emotes,
   compact,

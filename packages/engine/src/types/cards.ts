@@ -1,3 +1,4 @@
+// coded by : arxenovasocial.com
 export const SUITS = ['D', 'C', 'H', 'S'] as const;
 export type Suit = (typeof SUITS)[number];
 
@@ -19,15 +20,15 @@ export const RANKS = [
 export type Rank = (typeof RANKS)[number];
 
 export type StandardCardId = `${Rank}${Suit}`;
-export type JokerCardId = 'JB' | 'JR'; // Black Joker, Red Joker
+export type JokerCardId = 'JB' | 'JR';
 export type CardId = StandardCardId | JokerCardId;
 
 export interface Card {
   id: CardId;
   rank: Rank | 'JK';
   suit: Suit | 'JK';
-  rankValue: number; // 0 (3) .. 12 (2), 13 (JB), 14 (JR)
-  suitValue: number; // 0 (D) .. 3 (S), 4 (JB), 5 (JR)
+  rankValue: number;
+  suitValue: number;
   isJoker: boolean;
 }
 

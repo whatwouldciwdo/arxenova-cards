@@ -1,3 +1,4 @@
+// coded by : arxenovasocial.com
 import { describe, expect, it } from 'vitest';
 import {
   applyHoldemAction,
@@ -243,5 +244,20 @@ describe("Texas Hold'em Rules Engine (TH-01, TH-04)", () => {
     const viewFoldedP0 = toHoldemClientState(f2.state, 'p0');
     expect(viewFoldedP0.seats[2]!.revealedCards).toBeUndefined();
     expect(JSON.stringify(viewFoldedP0)).not.toContain(s1.seats[2]!.holeCards[0]!);
+  });
+
+  it('sanitizes negative, NaN, or zero Holdem blinds and buy-in bounds defensively', () => {
+    const state = createHoldemState(makePlayers([50_000, 50_000]), {
+      smallBlind: -500,
+      bigBlind: Number.NaN,
+      minBuyIn: 0,
+      maxBuyIn: -100,
+      turnTimeoutMs: 1,
+    });
+    expect(state.config.smallBlind).toBeGreaterThan(0);
+    expect(state.config.bigBlind).toBeGreaterThanOrEqual(state.config.smallBlind);
+    expect(state.config.minBuyIn).toBeGreaterThanOrEqual(state.config.bigBlind);
+    expect(state.config.maxBuyIn).toBeGreaterThanOrEqual(state.config.minBuyIn);
+    expect(state.config.turnTimeoutMs).toBeGreaterThanOrEqual(3_000);
   });
 });

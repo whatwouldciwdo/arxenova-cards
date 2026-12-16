@@ -1,3 +1,4 @@
+// coded by : arxenovasocial.com
 import { describe, expect, it } from 'vitest';
 import {
   applyCapsaPass,
@@ -5,6 +6,7 @@ import {
   createCapsaState,
   createShuffledDeck,
   finalizePrePlayShow,
+  getMinChipsForStake,
   rollRoundMission,
   startCapsaRound,
   submitPrePlayShowDecision,
@@ -413,6 +415,20 @@ describe('Capsa Banting Engine', () => {
     expect(r2.ok).toBe(true);
     if (!r2.ok || !r2.roundResult) return;
     expect(r2.roundResult.missionBonus?.triggered).toBe(true);
-    expect(r2.roundResult.settlements[0]!.chipDelta).toBe(3600); // 3 * (4 * 100 * 3)
+    expect(r2.roundResult.settlements[0]!.chipDelta).toBe(3600);
+  });
+
+  it('rejects negative or NaN stakes from printing chips in settlement or bypassing min chips', () => {
+    expect(getMinChipsForStake(-100_000)).toBe(Number.MAX_SAFE_INTEGER);
+    expect(getMinChipsForStake(0)).toBe(Number.MAX_SAFE_INTEGER);
+    expect(getMinChipsForStake(Number.NaN)).toBe(Number.MAX_SAFE_INTEGER);
+
+    const sanitized = createCapsaState(
+      PLAYERS.map((p) => ({ ...p, chips: 50_000 })),
+      { baseStake: -1_000_000, turnTimeoutMs: 1, jokerSpawnChance: 5 },
+    );
+    expect(sanitized.config.baseStake).toBeGreaterThan(0);
+    expect(sanitized.config.turnTimeoutMs).toBeGreaterThanOrEqual(3_000);
+    expect(sanitized.config.jokerSpawnChance).toBeLessThanOrEqual(1);
   });
 });

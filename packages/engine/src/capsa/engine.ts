@@ -1,3 +1,4 @@
+// coded by : arxenovasocial.com
 import { createShuffledDeck } from '../core/deck.js';
 import { createCryptoRng, createSeededRng } from '../core/rng.js';
 import { CardId, sortCapsaCardsByRank } from '../types/cards.js';
@@ -61,9 +62,6 @@ const MISSION_CATALOG: readonly MissionCatalogEntry[] = [
   { type: 'PLAY_STRAIGHT_FLUSH', requiredCombo: 'STRAIGHT_FLUSH', multipliers: [4, 5], weight: 5 },
 ];
 
-/**
- * Rolls one random New Big2 bonus mission for the round (e.g. 4 of a Kind x4, Flush x3, Win x2).
- */
 export function rollRoundMission(seed?: number | string): CapsaRoundMission {
   const rng = seed !== undefined ? createSeededRng(seed) : createCryptoRng();
   const totalWeight = MISSION_CATALOG.reduce((sum, item) => sum + item.weight, 0);
@@ -96,9 +94,6 @@ function doesComboSatisfyMission(
   return comboType === mission.requiredCombo;
 }
 
-/**
- * Creates a fresh waiting Capsa Banting table state.
- */
 export function createCapsaState(
   players: readonly CapsaPlayerInput[],
   config?: Partial<CapsaConfig>,
@@ -107,9 +102,33 @@ export function createCapsaState(
     throw new Error(`Capsa Banting requires exactly 4 players, received ${players.length}`);
   }
 
+  const rawStake = config?.baseStake ?? DEFAULT_CAPSA_CONFIG.baseStake;
+  const safeBaseStake =
+    Number.isFinite(rawStake) && rawStake > 0
+      ? Math.floor(rawStake)
+      : DEFAULT_CAPSA_CONFIG.baseStake;
+  const rawTurnMs = config?.turnTimeoutMs ?? DEFAULT_CAPSA_CONFIG.turnTimeoutMs;
+  const safeTurnMs =
+    Number.isFinite(rawTurnMs) && rawTurnMs >= 3_000
+      ? Math.floor(rawTurnMs)
+      : DEFAULT_CAPSA_CONFIG.turnTimeoutMs;
+  const rawShowMs = config?.prePlayShowTimeoutMs ?? DEFAULT_CAPSA_CONFIG.prePlayShowTimeoutMs;
+  const safeShowMs =
+    Number.isFinite(rawShowMs) && rawShowMs >= 2_000
+      ? Math.floor(rawShowMs)
+      : DEFAULT_CAPSA_CONFIG.prePlayShowTimeoutMs;
+  const rawJokerChance = config?.jokerSpawnChance ?? DEFAULT_CAPSA_CONFIG.jokerSpawnChance;
+  const safeJokerChance = Number.isFinite(rawJokerChance)
+    ? Math.min(1, Math.max(0, rawJokerChance))
+    : DEFAULT_CAPSA_CONFIG.jokerSpawnChance;
+
   const mergedConfig: CapsaConfig = {
     ...DEFAULT_CAPSA_CONFIG,
     ...config,
+    baseStake: safeBaseStake,
+    turnTimeoutMs: safeTurnMs,
+    prePlayShowTimeoutMs: safeShowMs,
+    jokerSpawnChance: safeJokerChance,
   };
 
   const seats: CapsaSeatInternal[] = players.map((p, idx) => ({
@@ -121,7 +140,7 @@ export function createCapsaState(
     isBot: p.isBot,
     botDifficulty: p.botDifficulty,
     isConnected: p.isConnected ?? true,
-    chips: p.chips,
+    chips: Number.isFinite(p.chips) ? Math.max(0, Math.floor(p.chips)) : 0,
     hand: [],
     hasPassed: false,
     hasPlayedAnyCard: false,
@@ -148,13 +167,6 @@ export function createCapsaState(
   };
 }
 
-/**
- * Starts a new round: shuffles 52 cards (with rare single Joker if enabled),
- * deals 13 cards per player, checks instant-win hands if enabled, and enters
- * `PRE_PLAY_SHOW` when at least one seat holds showable special cards (Joker,
- * Royal Flush, Straight Flush, 4 of a Kind, or 2♠) so they can choose Show Off ×2
- * before play begins.
- */
 export function startCapsaRound(
   prevState: CapsaEngineState,
   seed?: number | string,
@@ -181,7 +193,6 @@ export function startCapsaRound(
     };
   });
 
-  // Check instant win if enabled
   if (prevState.config.instantWinEnabled) {
     const instantWin = findBestInstantWinner(seats);
     if (instantWin) {
@@ -237,7 +248,6 @@ export function startCapsaRound(
     mustInclude3D = false;
   }
 
-  // Determine which seats have special cards eligible for Pre-Play Show Off (×2)
   const pendingShowSeats = seats
     .filter((s) => detectShowableHighlights(s.hand).length > 0)
     .map((s) => s.seatIndex);
@@ -260,11 +270,6 @@ export function startCapsaRound(
   };
 }
 
-/**
- * Records a seat's decision during `PRE_PLAY_SHOW` to either Show Off (×2) a special
- * card/combo in their hand or Skip. Automatically transitions to `PLAYING` once
- * every eligible seat has decided.
- */
 export function submitPrePlayShowDecision(
   state: CapsaEngineState,
   playerId: string,
@@ -327,9 +332,6 @@ export function submitPrePlayShowDecision(
   };
 }
 
-/**
- * Forces transition from `PRE_PLAY_SHOW` to `PLAYING` (used when the pre-play timer expires).
- */
 export function finalizePrePlayShow(state: CapsaEngineState): CapsaEngineState {
   if (state.phase !== 'PRE_PLAY_SHOW') return state;
   return {
@@ -357,9 +359,6 @@ function findBestInstantWinner(
   return best ? { seatIndex: best.seatIndex, type: best.type } : null;
 }
 
-/**
- * Validates and applies a player's PLAY action.
- */
 export function applyCapsaPlay(
   state: CapsaEngineState,
   playerId: string,
@@ -433,7 +432,6 @@ export function applyCapsaPlay(
     },
   ];
 
-  // Track if this play satisfies the active Round Mission bonus for the acting seat
   let nextRoundMission = state.roundMission;
   if (
     nextRoundMission &&
@@ -446,7 +444,6 @@ export function applyCapsaPlay(
     };
   }
 
-  // Check if player emptied their hand OR triggered Big2 Bomb (Pair of 2s vs 4 of a Kind+) -> INSTANT WIN!
   const isBombWin = Boolean(state.tablePlay && isBig2BombPlay(combo, state.tablePlay.combo));
   if (remainingHand.length === 0 || isBombWin) {
     const { settledSeats, roundResult } = settleRound(
@@ -521,9 +518,6 @@ export function applyCapsaPlay(
   };
 }
 
-/**
- * Validates and applies a player's PASS action.
- */
 export function applyCapsaPass(
   state: CapsaEngineState,
   playerId: string,
@@ -624,15 +618,6 @@ function findNextActiveSeat(
   return fromSeat;
 }
 
-/**
- * Settles chips at the end of a round with strict chip conservation.
- *
- * Multipliers stack multiplicatively:
- * - Card penalty multiplier: >=10 cards (x2), 13 cards / Dragon / Four 2s (x3)
- * - Show Off x2: winner Show Off doubles all 3 losers; loser Show Off doubles their own loss
- * - Round Mission Bonus (e.g. 4 of a Kind x4, Flush x3, Win x2): applies when the round winner
- *   fulfilled the round mission, and stacks multiplicatively with Show Off x2 (e.g. x4 * x2 = x8)!
- */
 function settleRound(
   seats: readonly CapsaSeatInternal[],
   winnerSeat: number,
@@ -675,9 +660,12 @@ function settleRound(
     if (winnerShowedOff) showOffMultiplier *= 2;
     if (loserShowedOff) showOffMultiplier *= 2;
 
-    const rawLoss =
-      remainingCount * baseStake * cardMultiplier * showOffMultiplier * missionMultiplier;
-    const actualLoss = Math.min(seat.chips, rawLoss);
+    const safeStake = Number.isFinite(baseStake) && baseStake > 0 ? Math.floor(baseStake) : 0;
+    const rawLoss = Math.max(
+      0,
+      remainingCount * safeStake * cardMultiplier * showOffMultiplier * missionMultiplier,
+    );
+    const actualLoss = Math.max(0, Math.min(Math.max(0, seat.chips), rawLoss));
     totalWinnings += actualLoss;
     provisionalDeltas.set(seat.seatIndex, {
       delta: -actualLoss,
@@ -746,10 +734,6 @@ function settleRound(
   return { settledSeats, roundResult };
 }
 
-/**
- * Produces a filtered state view for a specific player so opponent hole cards
- * are NEVER leaked over the network (except explicitly declared Show Off cards).
- */
 export function toCapsaClientState(
   state: CapsaEngineState,
   viewerPlayerId: string | null,

@@ -1,12 +1,8 @@
+// coded by : arxenovasocial.com
 export interface Rng {
-  /** Returns integer in [0, maxExclusive - 1] */
   nextInt(maxExclusive: number): number;
 }
 
-/**
- * Deterministic PRNG (Mulberry32) used when a seed is explicitly supplied
- * for reproducible tests, simulations, and replays.
- */
 export function createSeededRng(seed: number | string): Rng {
   let state = typeof seed === 'number' ? seed >>> 0 : hashStringToUint32(seed);
   if (state === 0) state = 0x9e3779b9;

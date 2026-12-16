@@ -1,3 +1,4 @@
+// coded by : arxenovasocial.com
 import { FormEvent, useCallback, useEffect, useState } from 'react';
 import type { PlayerReport, ReportReason, UserProfile } from '@arxenova/engine';
 import { api } from '../lib/api';
@@ -20,7 +21,6 @@ export function AdminModal({ compact, onClose }: { compact: boolean; onClose: ()
   const [tab, setTab] = useState<AdminTab>('inject');
   const [tabDir, setTabDir] = useState<'forward' | 'backward' | null>(null);
 
-  // Users / Chip Injection & Account Deletion state
   const [search, setSearch] = useState('');
   const [users, setUsers] = useState<UserProfile[]>([]);
   const [loadingUsers, setLoadingUsers] = useState(false);
@@ -31,7 +31,6 @@ export function AdminModal({ compact, onClose }: { compact: boolean; onClose: ()
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
   const [deleting, setDeleting] = useState(false);
 
-  // Reports state
   const [reports, setReports] = useState<PlayerReport[]>([]);
   const [loadingReports, setLoadingReports] = useState(false);
 
@@ -168,7 +167,6 @@ export function AdminModal({ compact, onClose }: { compact: boolean; onClose: ()
           compact ? 'h-[88dvh] p-3.5 space-y-2' : 'h-[min(560px,88dvh)] p-5 space-y-3.5'
         }`}
       >
-        {/* Header */}
         <div className="flex items-center justify-between gap-2 shrink-0">
           <div className="flex items-center gap-2">
             <span className="w-8 h-8 rounded-full sculpt-btn-gold text-[#1d1404] font-black flex items-center justify-center text-sm">
@@ -192,7 +190,6 @@ export function AdminModal({ compact, onClose }: { compact: boolean; onClose: ()
           </button>
         </div>
 
-        {/* Tabs */}
         <SlidingTabs<AdminTab>
           value={tab}
           compact={compact}
@@ -212,7 +209,6 @@ export function AdminModal({ compact, onClose }: { compact: boolean; onClose: ()
           }}
         />
 
-        {/* Body */}
         {tab === 'inject' ? (
           <div
             key="inject"
@@ -225,7 +221,6 @@ export function AdminModal({ compact, onClose }: { compact: boolean; onClose: ()
                   : ''
             }`}
           >
-            {/* Left: User Search & List */}
             <div className="flex flex-col min-h-0 space-y-2">
               <form onSubmit={handleSearchSubmit} className="flex gap-1.5 shrink-0">
                 <input
@@ -287,7 +282,6 @@ export function AdminModal({ compact, onClose }: { compact: boolean; onClose: ()
               </div>
             </div>
 
-            {/* Right: Inject Form */}
             <form
               onSubmit={handleInject}
               className="rounded-2xl bg-[#242e42]/75 border border-white/12 p-3 flex flex-col justify-between gap-2 overflow-y-auto no-scrollbar"

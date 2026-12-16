@@ -1,3 +1,4 @@
+// coded by : arxenovasocial.com
 import { CardId, FULL_DECK } from '../types/cards.js';
 import { createCryptoRng, createSeededRng, Rng } from './rng.js';
 
@@ -13,12 +14,6 @@ export function fisherYatesShuffle<T>(items: readonly T[], rng?: Rng): T[] {
   return result;
 }
 
-/**
- * Creates a shuffled 52-card deck.
- * When `includeRareJoker` is true, with probability `jokerSpawnChance` (default 20%)
- * exactly ONE non-3D card is replaced with a single Joker ('JR'), so at most ONE
- * player at the table can ever receive the rare Joker while 3D is always preserved.
- */
 export function createShuffledDeck(
   seed?: number | string,
   includeRareJoker = false,
@@ -30,11 +25,10 @@ export function createShuffledDeck(
   if (includeRareJoker && jokerSpawnChance > 0) {
     const roll = rng.nextInt(1000) / 1000;
     if (roll < jokerSpawnChance) {
-      // Pick a random index whose card is NOT '3D' and replace it with the single Joker ('JR')
-      let replaceIdx = rng.nextInt(52);
-      if (shuffled[replaceIdx] === '3D') {
-        replaceIdx = (replaceIdx + 1) % 52;
-      }
+      // Uniformly choose among the 51 non-3D indices so 3D is preserved without adjacent-slot bias.
+      const idx3D = shuffled.indexOf('3D');
+      const k = rng.nextInt(idx3D >= 0 ? 51 : 52);
+      const replaceIdx = idx3D >= 0 && k >= idx3D ? k + 1 : k;
       shuffled[replaceIdx] = 'JR';
     }
   }

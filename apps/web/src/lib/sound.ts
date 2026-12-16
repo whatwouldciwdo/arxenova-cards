@@ -1,3 +1,4 @@
+// coded by : arxenovasocial.com
 import type { CapsaComboType, HoldemActionType, ThrowableItemId } from '@arxenova/engine';
 
 export type SfxKey =
@@ -38,11 +39,6 @@ export type SfxKey =
   | 'capsa_other_turn'
   | 'turn_timer_tick';
 
-/**
- * Each key either maps to:
- * - `randomPool`: randomly chooses one of the listed files every time it plays (e.g., pass-type-1 & pass-type-2)
- * - `candidates`: tries filenames in order, using the first one that exists in `public/sfx/`
- */
 const SFX_FILES: Record<SfxKey, { randomPool?: string[]; candidates?: string[] }> = {
   deal: { candidates: ['/sfx/deal.mp3'] },
   play: { candidates: ['/sfx/play.mp3'] },
@@ -86,14 +82,10 @@ class SoundPlayer {
   private ctx: AudioContext | null = null;
   public enabled = true;
 
-  /** URL -> ready HTMLAudioElement | 'missing' | 'loading' */
   private urlCache = new Map<string, HTMLAudioElement | 'missing' | 'loading'>();
   private preloaded = false;
   private noiseBuffer: AudioBuffer | null = null;
 
-  /**
-   * Unlocks WebAudio on first user gesture so opponent/bot sounds never get blocked by autoplay policies.
-   */
   unlock(): void {
     if (!this.enabled || typeof window === 'undefined') return;
     this.ensurePreloaded();
@@ -166,7 +158,6 @@ class SoundPlayer {
         return;
       }
 
-      // If still loading on very first click, play directly from a randomly chosen URL
       const randomUrl = cfg.randomPool[Math.floor(Math.random() * cfg.randomPool.length)]!;
       if (this.urlCache.get(randomUrl) !== 'missing') {
         const direct = new Audio(randomUrl);
@@ -273,9 +264,6 @@ class SoundPlayer {
     }
   }
 
-  /**
-   * Plays realistic staggered card-slide swooshes synced to dealing 2 hole cards to each active seat.
-   */
   playPokerDeal(seatCount: number): void {
     if (!this.enabled || typeof window === 'undefined') return;
     const ctx = this.ensureContext();
@@ -287,9 +275,6 @@ class SoundPlayer {
     }
   }
 
-  /**
-   * Plays staggered card-flip swooshes for multi-card community reveals (e.g., Flop 3 cards or All-In runout).
-   */
   playPokerBoardReveal(prevCount: number, nextCount: number): void {
     if (!this.enabled || typeof window === 'undefined') return;
     const ctx = this.ensureContext();
@@ -298,7 +283,6 @@ class SoundPlayer {
     if (added <= 0) return;
 
     if (prevCount === 0 && nextCount === 3) {
-      // Classic Flop: 3 smooth staggered flips (0ms, 150ms, 300ms)
       this.synthCardFlipSwoosh(ctx, 0, 1750, 0.16);
       this.synthCardFlipSwoosh(ctx, 0.15, 1920, 0.16);
       this.synthCardFlipSwoosh(ctx, 0.3, 2100, 0.17);
@@ -314,17 +298,11 @@ class SoundPlayer {
       return;
     }
 
-    // All-in runout revealing multiple streets at once
     for (let i = 0; i < added; i++) {
       this.synthCardFlipSwoosh(ctx, i * 0.14, 1700 + i * 160, 0.16);
     }
   }
 
-  /**
-   * Plays pre-game countdown sound for 5, 4, 3, 2, 1.
-   * Uses `/sfx/countdown.mp3` if present, otherwise a crisp pitched countdown chime
-   * that rises subtly as it approaches 1.
-   */
   playCountdown(seconds: number): void {
     if (!this.enabled || typeof window === 'undefined') return;
     this.ensurePreloaded();
@@ -349,10 +327,6 @@ class SoundPlayer {
     this.synthTone(ctx, freq * 2, 0.015, 0.08, 'sine', 0.06);
   }
 
-  /**
-   * Plays a crisp per-second timer warning tick when a player's turn has <= 10 seconds remaining.
-   * Escalates subtly at <= 5s and becomes an urgent double-tick in the final 3 seconds.
-   */
   playTurnTimerTick(secondsLeft: number, isMyTurn: boolean): void {
     if (!this.enabled || typeof window === 'undefined') return;
     const ctx = this.ensureContext();
@@ -362,7 +336,6 @@ class SoundPlayer {
     const gainScale = isMyTurn ? 1.0 : 0.45;
 
     if (clamped <= 3) {
-      // Final 3 seconds: urgent double-tick with rising pitch
       const urgentFreq = clamped === 3 ? 1046.5 : clamped === 2 ? 1174.66 : 1318.51;
       this.synthTone(ctx, urgentFreq, 0, 0.065, 'triangle', 0.16 * gainScale);
       this.synthTone(ctx, urgentFreq * 1.5, 0.006, 0.035, 'sine', 0.07 * gainScale);
@@ -371,25 +344,18 @@ class SoundPlayer {
     }
 
     if (clamped <= 5) {
-      // 5..4 seconds: heightened crisp clock tick + metallic ping
       const freq = clamped === 5 ? 880 : 932.33;
       this.synthTone(ctx, freq, 0, 0.075, 'triangle', 0.135 * gainScale);
       this.synthTone(ctx, freq * 2, 0.008, 0.035, 'sine', 0.05 * gainScale);
       return;
     }
 
-    // 10..6 seconds: clean alternating mechanical clock "tik-tok"
     const isEven = clamped % 2 === 0;
     const baseFreq = isEven ? 784 : 698.46;
     this.synthTone(ctx, baseFreq, 0, 0.055, 'triangle', 0.1 * gainScale);
     this.synthTone(ctx, baseFreq * 1.5, 0.005, 0.025, 'sine', 0.035 * gainScale);
   }
 
-  /**
-   * Plays a crisp rolling score tick during animated 0 -> target chip counting.
-   * `direction === 'up'` produces bright ascending chip/coin clinks;
-   * `direction === 'down'` produces soft descending deduction ticks.
-   */
   playScoreTick(direction: 'up' | 'down', progress: number): void {
     if (!this.enabled || typeof window === 'undefined') return;
     const ctx = this.ensureContext();
@@ -397,22 +363,17 @@ class SoundPlayer {
 
     const p = Math.max(0, Math.min(1, progress));
     if (direction === 'up') {
-      // Ascending bright coin/chip tally
       const baseFreq = 620 + p * 520;
       this.synthTone(ctx, baseFreq, 0, 0.042, 'triangle', 0.085);
       this.synthTone(ctx, baseFreq * 2, 0.005, 0.028, 'sine', 0.04);
       this.synthChipClink(ctx, 0, 0.92 + p * 0.32, 0.045);
     } else {
-      // Descending soft chip deduction tick
       const baseFreq = 460 - p * 190;
       this.synthTone(ctx, baseFreq, 0, 0.048, 'triangle', 0.075);
       this.synthTone(ctx, baseFreq * 0.75, 0.01, 0.035, 'sine', 0.04);
     }
   }
 
-  /**
-   * Plays a clean landing accent when an animated score counter finishes rolling.
-   */
   playScoreFinish(direction: 'up' | 'down'): void {
     if (!this.enabled || typeof window === 'undefined') return;
     const ctx = this.ensureContext();
@@ -427,9 +388,6 @@ class SoundPlayer {
     }
   }
 
-  /**
-   * Subtle crisp bubble pop when a player fires a quick reaction speech bubble.
-   */
   playEmoteBubble(): void {
     if (!this.enabled || typeof window === 'undefined') return;
     const ctx = this.ensureContext();
@@ -438,9 +396,6 @@ class SoundPlayer {
     this.synthTone(ctx, 780, 0.032, 0.065, 'sine', 0.09);
   }
 
-  /**
-   * Light air-whoosh when a throwable prop launches across the table.
-   */
   playThrowLaunch(): void {
     if (!this.enabled || typeof window === 'undefined') return;
     const ctx = this.ensureContext();
@@ -449,9 +404,6 @@ class SoundPlayer {
     this.synthTone(ctx, 320, 0.01, 0.08, 'sine', 0.05);
   }
 
-  /**
-   * Distinct comical/celebratory impact sound tailored to each throwable tabletop item.
-   */
   playThrowImpact(item: ThrowableItemId): void {
     if (!this.enabled || typeof window === 'undefined') return;
     const ctx = this.ensureContext();
@@ -459,40 +411,34 @@ class SoundPlayer {
 
     switch (item) {
       case 'tomato': {
-        // Juicy wet tomato splat
         this.synthSlap(ctx, 240, 58, 0.24, 0.14);
         this.synthCardFlipSwoosh(ctx, 0.015, 760, 0.2);
         this.synthTone(ctx, 185, 0.04, 0.12, 'triangle', 0.11);
         break;
       }
       case 'egg': {
-        // Crisp shell crack + soft yolk splash
         this.synthWoodKnock(ctx, 0, 480, 0.22);
         this.synthCardFlipSwoosh(ctx, 0.035, 1350, 0.18);
         this.synthSlap(ctx, 210, 75, 0.14, 0.1);
         break;
       }
       case 'rose': {
-        // Warm romantic harp glissando
         this.synthArpeggio(ctx, [523.25, 659.25, 783.99, 987.77, 1318.51], 0.048, 0.34, 'sine', 0.12);
         break;
       }
       case 'coffee': {
-        // Crisp ceramic saucer clink + cozy steam
         this.synthChipClink(ctx, 0, 1.35, 0.18);
         this.synthTone(ctx, 1046.5, 0.02, 0.14, 'sine', 0.08);
         this.synthCardFlipSwoosh(ctx, 0.05, 2200, 0.08);
         break;
       }
       case 'confetti': {
-        // Party popper crack + festive triple chime
         this.synthSlap(ctx, 310, 90, 0.22, 0.09);
         this.synthCardFlipSwoosh(ctx, 0.01, 2400, 0.16);
         this.synthArpeggio(ctx, [659.25, 880, 1046.5, 1318.51], 0.04, 0.24, 'triangle', 0.12);
         break;
       }
       case 'prank': {
-        // Comical cartoon spring boing + squelch
         const start = ctx.currentTime;
         const osc = ctx.createOscillator();
         const gain = ctx.createGain();
@@ -581,7 +527,6 @@ class SoundPlayer {
         this.synthArpeggio(ctx, [392, 523.25], 0.06, 0.15, 'sine', 0.1);
         break;
       case 'show_card':
-        // Ominous low drone + sharp metallic reveal hit (fallback until show-card.mp3 is dropped in)
         this.synthSlap(ctx, 110, 38, 0.25, 0.55);
         this.synthChord(ctx, [110, 116.54, 164.81, 220], 0.05, 0.9, 'sawtooth', 0.07);
         this.synthTone(ctx, 880, 0.22, 0.5, 'sine', 0.1);
@@ -593,16 +538,13 @@ class SoundPlayer {
         this.synthArpeggio(ctx, [523.25, 659.25, 1046.5], 0.04, 0.24, 'triangle', 0.15);
         break;
       case 'menu_click':
-        // Crisp, light glass/wooden UI tap (never harsh)
         this.synthTone(ctx, 640, 0, 0.045, 'sine', 0.09);
         this.synthTone(ctx, 960, 0.012, 0.035, 'triangle', 0.045);
         break;
       case 'card_select':
-        // Ultra-subtle tactile paper lift tick
         this.synthSlap(ctx, 480, 260, 0.055, 0.032);
         break;
       case 'enter_game':
-        // Distinct, rewarding game-entry launch shimmer + punchy low pop
         this.synthSlap(ctx, 180, 62, 0.16, 0.12);
         this.synthArpeggio(ctx, [440, 554.37, 659.25, 880], 0.045, 0.24, 'triangle', 0.12);
         this.synthTone(ctx, 1318.51, 0.14, 0.28, 'sine', 0.07);
@@ -628,23 +570,19 @@ class SoundPlayer {
         this.synthTone(ctx, 523.25, 0.08, 0.18, 'sine', 0.06);
         break;
       case 'poker_check':
-        // Authentic poker table double-knock (tok-tok on wood/felt)
         this.synthWoodKnock(ctx, 0, 175, 0.22);
         this.synthWoodKnock(ctx, 0.115, 160, 0.19);
         break;
       case 'poker_call':
-        // Crisp 2-chip clay clink
         this.synthChipClink(ctx, 0, 1.0, 0.16);
         this.synthChipClink(ctx, 0.055, 1.08, 0.14);
         break;
       case 'poker_bet':
-        // Confident 3-chip stack drop
         this.synthChipClink(ctx, 0, 0.96, 0.16);
         this.synthChipClink(ctx, 0.048, 1.05, 0.15);
         this.synthChipClink(ctx, 0.095, 1.14, 0.14);
         break;
       case 'poker_raise':
-        // Ascending 5-chip splash + bright raise cue so players immediately hear a raise!
         this.synthChipClink(ctx, 0, 0.94, 0.15);
         this.synthChipClink(ctx, 0.04, 1.04, 0.16);
         this.synthChipClink(ctx, 0.08, 1.15, 0.16);
@@ -653,7 +591,6 @@ class SoundPlayer {
         this.synthTone(ctx, 659.25, 0.095, 0.16, 'triangle', 0.09);
         break;
       case 'poker_all_in':
-        // Heavy full-stack push: low felt thump + rapid 7-chip ceramic cascade + tension shimmer
         this.synthSlap(ctx, 140, 38, 0.26, 0.16);
         for (let i = 0; i < 7; i++) {
           this.synthChipClink(ctx, 0.03 + i * 0.036, 0.9 + i * 0.07, 0.15);
@@ -661,37 +598,31 @@ class SoundPlayer {
         this.synthArpeggio(ctx, [440, 554.37, 659.25, 880], 0.045, 0.26, 'triangle', 0.09);
         break;
       case 'poker_fold':
-        // Soft card muck slide across felt
         this.synthFoldSlide(ctx);
         break;
       case 'poker_your_turn':
-        // Unmistakable warm two-note bell chime alerting YOU it's your turn!
         this.synthTone(ctx, 587.33, 0, 0.18, 'sine', 0.16);
         this.synthTone(ctx, 1174.66, 0.005, 0.11, 'triangle', 0.05);
         this.synthTone(ctx, 880, 0.105, 0.28, 'sine', 0.18);
         this.synthTone(ctx, 1760, 0.11, 0.14, 'triangle', 0.05);
         break;
       case 'poker_other_turn':
-        // Soft, crisp low-volume table turn tick so you feel opponent turns advancing
         this.synthTone(ctx, 430, 0, 0.055, 'sine', 0.065);
         this.synthTone(ctx, 645, 0.015, 0.04, 'triangle', 0.03);
         break;
       case 'poker_pot_win':
-        // Chip rake cascade + warm victory arpeggio
         for (let i = 0; i < 5; i++) {
           this.synthChipClink(ctx, i * 0.045, 0.95 + i * 0.06, 0.12);
         }
         this.synthArpeggio(ctx, [523.25, 659.25, 783.99, 1046.5], 0.075, 0.34, 'triangle', 0.14);
         break;
       case 'capsa_your_turn':
-        // Clear, bright two-note crystal chime alerting YOU it's your turn to act in Capsa!
-        this.synthTone(ctx, 659.25, 0, 0.16, 'sine', 0.18); // E5
-        this.synthTone(ctx, 1318.51, 0.006, 0.1, 'triangle', 0.06); // E6 shimmer
-        this.synthTone(ctx, 987.77, 0.1, 0.28, 'sine', 0.2); // B5
-        this.synthTone(ctx, 1975.53, 0.106, 0.15, 'triangle', 0.065); // B6 sparkle
+        this.synthTone(ctx, 659.25, 0, 0.16, 'sine', 0.18);
+        this.synthTone(ctx, 1318.51, 0.006, 0.1, 'triangle', 0.06);
+        this.synthTone(ctx, 987.77, 0.1, 0.28, 'sine', 0.2);
+        this.synthTone(ctx, 1975.53, 0.106, 0.15, 'triangle', 0.065);
         break;
       case 'capsa_other_turn':
-        // Gentle, subtle table turn tick when another player's turn starts
         this.synthTone(ctx, 440, 0, 0.055, 'sine', 0.06);
         this.synthTone(ctx, 660, 0.015, 0.038, 'triangle', 0.028);
         break;
@@ -743,7 +674,6 @@ class SoundPlayer {
     src.start(start);
     src.stop(start + 0.13);
 
-    // Subtle crisp paper snap as card settles on felt
     this.synthTone(ctx, 260, delay + 0.04, 0.038, 'triangle', volume * 0.35);
   }
 
@@ -761,7 +691,6 @@ class SoundPlayer {
     osc.start(start);
     osc.stop(start + 0.085);
 
-    // Subtle short felt/wood transient
     const src = ctx.createBufferSource();
     src.buffer = this.getNoiseBuffer(ctx);
     const lp = ctx.createBiquadFilter();
@@ -784,7 +713,6 @@ class SoundPlayer {
     volume: number,
   ): void {
     const start = ctx.currentTime + delay;
-    // Ceramic clay poker chip resonant overtones
     const partials = [
       { freq: 2380 * pitchMul, dur: 0.055, vol: volume },
       { freq: 3620 * pitchMul, dur: 0.042, vol: volume * 0.65 },
@@ -803,7 +731,6 @@ class SoundPlayer {
       osc.start(start);
       osc.stop(start + p.dur + 0.01);
     }
-    // Tiny solid click impact
     this.synthTone(ctx, 420 * pitchMul, delay, 0.025, 'triangle', volume * 0.4);
   }
 

@@ -1,3 +1,4 @@
+// coded by : arxenovasocial.com
 import fs from 'node:fs';
 import http from 'node:http';
 import path from 'node:path';
@@ -27,9 +28,75 @@ const VALID_REPORT_REASONS: ReportReason[] = [
 const VALID_REPORT_STATUSES: PlayerReport['status'][] = ['open', 'reviewed', 'resolved'];
 
 const app = express();
+app.disable('x-powered-by');
 app.set('trust proxy', 1);
+app.use((_req, res, next) => {
+  res.setHeader('X-Content-Type-Options', 'nosniff');
+  res.setHeader('X-Frame-Options', 'DENY');
+  res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
+  next();
+});
 app.use(cors({ origin: CORS_ORIGIN }));
-app.use(express.json());
+app.use(express.json({ limit: '16kb' }));
+app.use(
+  (
+    err: unknown,
+    _req: express.Request,
+    res: express.Response,
+    next: express.NextFunction,
+  ) => {
+    if (err instanceof SyntaxError && 'body' in err) {
+      res.status(400).json({ error: 'Format JSON tidak valid.' });
+      return;
+    }
+    next(err);
+  },
+);
+
+function createRateLimiter(maxHits: number, windowMs: number, message: string): express.RequestHandler {
+  const buckets = new Map<string, number[]>();
+  return (req, res, next) => {
+    const ip = req.ip || req.socket.remoteAddress || 'unknown';
+    const now = Date.now();
+    const cutoff = now - windowMs;
+    const recent = (buckets.get(ip) ?? []).filter((ts) => ts > cutoff);
+    if (recent.length >= maxHits) {
+      res.status(429).json({ error: message });
+      return;
+    }
+    recent.push(now);
+    buckets.set(ip, recent);
+    if (buckets.size > 5_000) {
+      for (const [key, list] of buckets.entries()) {
+        if (list.length === 0 || list[list.length - 1]! <= cutoff) {
+          buckets.delete(key);
+        }
+      }
+    }
+    next();
+  };
+}
+
+const guestRateLimit = createRateLimiter(
+  5,
+  10 * 60 * 1000,
+  'Terlalu banyak pembuatan akun tamu. Coba lagi beberapa menit lagi.',
+);
+const authRateLimit = createRateLimiter(
+  15,
+  10 * 60 * 1000,
+  'Terlalu banyak percobaan autentikasi. Tunggu beberapa menit.',
+);
+const walletRateLimit = createRateLimiter(
+  10,
+  60 * 1000,
+  'Terlalu banyak permintaan dompet. Tunggu sebentar.',
+);
+const socialRateLimit = createRateLimiter(
+  25,
+  60 * 1000,
+  'Terlalu banyak aksi sosial. Tunggu sebentar.',
+);
 
 const db = new Database();
 const authService = new AuthService(db);
@@ -41,7 +108,6 @@ const io = new Server<ClientToServerEvents, ServerToClientEvents>(httpServer, {
 
 const roomManager = new RoomManager(io, db);
 
-// Health check
 app.get('/api/health', (_req, res) => {
   res.json({
     ok: true,
@@ -51,8 +117,7 @@ app.get('/api/health', (_req, res) => {
   });
 });
 
-// Auth routes
-app.post('/api/auth/guest', async (req, res) => {
+app.post('/api/auth/guest', guestRateLimit, async (req, res) => {
   try {
     const { displayName } = req.body ?? {};
     const result = await authService.loginAsGuest(
@@ -65,15 +130,24 @@ app.post('/api/auth/guest', async (req, res) => {
   }
 });
 
-app.post('/api/auth/register', async (req, res) => {
+app.post('/api/auth/register', authRateLimit, async (req, res) => {
   try {
     const { displayName, username, email, password, isAdultConfirmed } = req.body ?? {};
+    if (
+      typeof username !== 'string' ||
+      typeof email !== 'string' ||
+      typeof password !== 'string' ||
+      typeof isAdultConfirmed !== 'boolean'
+    ) {
+      res.status(400).json({ error: 'Data registrasi tidak valid.' });
+      return;
+    }
     const result = await authService.registerWithEmail({
       displayName: typeof displayName === 'string' ? displayName : '',
-      username: String(username ?? ''),
-      email: String(email ?? ''),
-      password: String(password ?? ''),
-      isAdultConfirmed: Boolean(isAdultConfirmed),
+      username,
+      email,
+      password,
+      isAdultConfirmed,
     });
     if (!result.ok) {
       res.status(400).json({ error: result.error });
@@ -86,13 +160,24 @@ app.post('/api/auth/register', async (req, res) => {
   }
 });
 
-app.post('/api/auth/login', async (req, res) => {
+app.post('/api/auth/login', authRateLimit, async (req, res) => {
   try {
     const { identifier, email, username, password } = req.body ?? {};
-    const loginId = String(identifier ?? username ?? email ?? '');
+    const rawId =
+      typeof identifier === 'string'
+        ? identifier
+        : typeof username === 'string'
+          ? username
+          : typeof email === 'string'
+            ? email
+            : '';
+    if (!rawId || typeof password !== 'string') {
+      res.status(400).json({ error: 'Masukkan username/email dan password.' });
+      return;
+    }
     const result = await authService.loginWithEmail({
-      identifier: loginId,
-      password: String(password ?? ''),
+      identifier: rawId,
+      password,
     });
     if (!result.ok) {
       res.status(401).json({ error: result.error });
@@ -111,7 +196,6 @@ app.post('/api/auth/google', (_req, res) => {
   });
 });
 
-// Helper to authenticate REST bearer token
 async function requireUser(
   req: express.Request,
   res: express.Response,
@@ -139,7 +223,6 @@ async function requireAdmin(
   return user;
 }
 
-// Profile & Wallet routes
 app.get('/api/me', async (req, res) => {
   const user = await requireUser(req, res);
   if (!user) return;
@@ -185,7 +268,7 @@ app.get('/api/me/transactions', async (req, res) => {
   }
 });
 
-app.post('/api/wallet/daily-bonus', async (req, res) => {
+app.post('/api/wallet/daily-bonus', walletRateLimit, async (req, res) => {
   try {
     const user = await requireUser(req, res);
     if (!user) return;
@@ -212,7 +295,7 @@ app.post('/api/wallet/daily-bonus', async (req, res) => {
   }
 });
 
-app.post('/api/wallet/refill', async (req, res) => {
+app.post('/api/wallet/refill', walletRateLimit, async (req, res) => {
   try {
     const user = await requireUser(req, res);
     if (!user) return;
@@ -229,7 +312,7 @@ app.post('/api/wallet/refill', async (req, res) => {
   }
 });
 
-app.post('/api/wallet/bankruptcy-claim', async (req, res) => {
+app.post('/api/wallet/bankruptcy-claim', walletRateLimit, async (req, res) => {
   try {
     const user = await requireUser(req, res);
     if (!user) return;
@@ -248,7 +331,6 @@ app.post('/api/wallet/bankruptcy-claim', async (req, res) => {
   }
 });
 
-// Social: Player Search, Public Profile & Friends
 app.get('/api/players/search', async (req, res) => {
   try {
     const user = await requireUser(req, res);
@@ -332,7 +414,7 @@ app.get('/api/rooms/:roomId/invite-candidates', async (req, res) => {
   }
 });
 
-app.post('/api/friends/request', async (req, res) => {
+app.post('/api/friends/request', socialRateLimit, async (req, res) => {
   try {
     const user = await requireUser(req, res);
     if (!user) return;
@@ -357,12 +439,14 @@ app.post('/api/friends/request', async (req, res) => {
       return;
     }
 
-    roomManager.notifySocialEvent(result.target.id, {
-      type: result.autoAccepted ? 'friend_accepted' : 'friend_request',
-      fromUserId: user.id,
-      fromDisplayName: user.displayName,
-      fromUsername: user.username,
-    });
+    if (result.shouldNotify) {
+      roomManager.notifySocialEvent(result.target.id, {
+        type: result.autoAccepted ? 'friend_accepted' : 'friend_request',
+        fromUserId: user.id,
+        fromDisplayName: user.displayName,
+        fromUsername: user.username,
+      });
+    }
 
     res.json({ status: result.status, autoAccepted: result.autoAccepted });
   } catch (err) {
@@ -371,16 +455,16 @@ app.post('/api/friends/request', async (req, res) => {
   }
 });
 
-app.post('/api/friends/respond', async (req, res) => {
+app.post('/api/friends/respond', socialRateLimit, async (req, res) => {
   try {
     const user = await requireUser(req, res);
     if (!user) return;
     const { requesterId, accept } = req.body ?? {};
-    if (typeof requesterId !== 'string' || !requesterId.trim()) {
+    if (typeof requesterId !== 'string' || !requesterId.trim() || typeof accept !== 'boolean') {
       res.status(400).json({ error: 'Permintaan tidak valid.' });
       return;
     }
-    const result = await db.respondFriendRequest(user.id, requesterId.trim(), Boolean(accept));
+    const result = await db.respondFriendRequest(user.id, requesterId.trim(), accept);
     if (!result.ok) {
       res.status(400).json({ error: result.error });
       return;
@@ -417,17 +501,17 @@ app.delete('/api/friends/:targetUserId', async (req, res) => {
   }
 });
 
-// Safety: Report & Block
-app.post('/api/reports', async (req, res) => {
+app.post('/api/reports', socialRateLimit, async (req, res) => {
   try {
     const user = await requireUser(req, res);
     if (!user) return;
-    const { targetId, targetName, roomId, reason, details } = req.body ?? {};
-    if (typeof targetId !== 'string' || !targetId.trim()) {
+    const { targetId, roomId, reason, details } = req.body ?? {};
+    if (typeof targetId !== 'string' || !targetId.trim() || targetId.length > 80) {
       res.status(400).json({ error: 'Target pemain tidak valid.' });
       return;
     }
-    if (targetId === user.id) {
+    const cleanTargetId = targetId.trim();
+    if (cleanTargetId === user.id) {
       res.status(400).json({ error: 'Tidak dapat melaporkan diri sendiri.' });
       return;
     }
@@ -435,15 +519,20 @@ app.post('/api/reports', async (req, res) => {
       res.status(400).json({ error: 'Alasan laporan tidak valid.' });
       return;
     }
+    const targetUser = await db.getUserById(cleanTargetId);
+    if (!targetUser) {
+      res.status(404).json({ error: 'Pemain target tidak ditemukan.' });
+      return;
+    }
 
     const report = await db.createReport({
       reporterId: user.id,
       reporterName: user.displayName,
-      targetId: targetId.trim(),
-      targetName: typeof targetName === 'string' && targetName.trim() ? targetName.trim() : targetId.trim(),
-      roomId: typeof roomId === 'string' ? roomId : undefined,
+      targetId: targetUser.id,
+      targetName: targetUser.displayName,
+      roomId: typeof roomId === 'string' ? roomId.trim().slice(0, 64) : undefined,
       reason: reason as ReportReason,
-      details: typeof details === 'string' ? details : undefined,
+      details: typeof details === 'string' ? details.slice(0, 300) : undefined,
     });
     res.json({ report });
   } catch (err) {
@@ -452,12 +541,12 @@ app.post('/api/reports', async (req, res) => {
   }
 });
 
-app.post('/api/blocks', async (req, res) => {
+app.post('/api/blocks', socialRateLimit, async (req, res) => {
   try {
     const user = await requireUser(req, res);
     if (!user) return;
     const { targetId } = req.body ?? {};
-    if (typeof targetId !== 'string' || !targetId.trim()) {
+    if (typeof targetId !== 'string' || !targetId.trim() || targetId.length > 80) {
       res.status(400).json({ error: 'Target pemain tidak valid.' });
       return;
     }
@@ -486,7 +575,6 @@ app.delete('/api/blocks/:targetId', async (req, res) => {
   }
 });
 
-// Admin routes
 app.get('/api/admin/users', async (req, res) => {
   try {
     const admin = await requireAdmin(req, res);
@@ -507,6 +595,10 @@ app.post('/api/admin/inject-chips', async (req, res) => {
     const { targetUserId, amount, note } = req.body ?? {};
     if (typeof targetUserId !== 'string' || !targetUserId.trim()) {
       res.status(400).json({ error: 'Pilih pengguna target terlebih dahulu.' });
+      return;
+    }
+    if (typeof amount !== 'number' && typeof amount !== 'string') {
+      res.status(400).json({ error: 'Nominal chip tidak valid.' });
       return;
     }
     const result = await db.injectChips(
@@ -625,7 +717,6 @@ app.get('/api/leaderboard', async (req, res) => {
   }
 });
 
-// Single-subdomain production hosting: serve built React SPA if present
 function resolveWebDistDir(): string | null {
   const currentFile = fileURLToPath(import.meta.url);
   const serverDir = path.resolve(path.dirname(currentFile), '..');
@@ -666,7 +757,6 @@ if (webDistDir) {
   console.log(`[Arxenova Server] Serving static web frontend from ${webDistDir}`);
 }
 
-// Socket.IO auth middleware
 io.use((socket, next) => {
   const token = typeof socket.handshake.auth?.token === 'string' ? socket.handshake.auth.token : '';
   if (!token) {

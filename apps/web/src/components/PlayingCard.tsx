@@ -1,3 +1,4 @@
+// coded by : arxenovasocial.com
 import { CardId, parseCard, SUIT_SYMBOL } from '@arxenova/engine';
 
 interface PlayingCardProps {
@@ -34,9 +35,6 @@ export function PlayingCard({
 
   const isModern = cardStyle === 'modern';
 
-  // Suit & Rank Colors:
-  // Modern dark-slate 4-color palette matches the sculpted slate-blue table reference:
-  // Hearts = coral-pink, Clubs = lavender-purple, Diamonds = sky-cyan, Spades = bright ice-blue
   const colorClass = (() => {
     if (isJoker) return 'text-[#ffe399]';
     if (isModern) {
@@ -119,7 +117,6 @@ export function PlayingCard({
       className="w-full h-full object-cover pointer-events-none select-none"
     />
   ) : isModern ? (
-    /* Clean modern dark-slate layout matching reference: crisp top-left suit pip + huge bold centered rank */
     <>
       <div className={`flex items-center justify-between leading-none font-bold ${colorClass}`}>
         <span

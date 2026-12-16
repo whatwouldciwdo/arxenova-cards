@@ -1,3 +1,4 @@
+// coded by : arxenovasocial.com
 import { useEffect, useMemo, useState } from 'react';
 import type { CapsaRoundMissionType, CapsaRoundResult, CapsaSeatPublic } from '@arxenova/engine';
 import { sound } from '../lib/sound';
@@ -48,7 +49,6 @@ export function CapsaRoundResultModal({
   onNextRound,
   onBankruptExit,
 }: CapsaRoundResultModalProps) {
-  // Always rank winner at the very top (#1) and sort descending by chipDelta so biggest minus is at the bottom
   const sortedSettlements = useMemo(() => {
     return [...result.settlements].sort((a, b) => {
       const aWin = a.seatIndex === result.winnerSeat || a.remainingCount === 0 ? 1 : 0;
@@ -92,7 +92,6 @@ export function CapsaRoundResultModal({
   const [gainDone, setGainDone] = useState(false);
   const [lossDone, setLossDone] = useState(false);
 
-  // Two-beat rolling counter from 0 -> target with synced ascending (+) and descending (-) SFX
   useEffect(() => {
     const prefersReducedMotion =
       typeof window !== 'undefined' &&
@@ -132,7 +131,6 @@ export function CapsaRoundResultModal({
     const frame = (now: number) => {
       const elapsed = now - startTs;
 
-      // Phase 1: Winner's positive chipDelta rolls 0 -> +X with ascending chip/coin SFX
       if (!gainFinished && elapsed >= GAIN_DELAY_MS) {
         const raw = Math.min(1, (elapsed - GAIN_DELAY_MS) / GAIN_DURATION_MS);
         const eased = easeOutCubic(raw);
@@ -150,7 +148,6 @@ export function CapsaRoundResultModal({
         }
       }
 
-      // Phase 2: Losing players' negative chipDelta rolls 0 -> -X with descending deduct SFX
       if (!lossFinished && elapsed >= lossStartOffset) {
         const raw = Math.min(1, (elapsed - lossStartOffset) / LOSS_DURATION_MS);
         const eased = easeOutCubic(raw);
@@ -189,7 +186,6 @@ export function CapsaRoundResultModal({
     [isWaitingSpectator, sortedSettlements, currentUserId, result.winnerSeat],
   );
 
-  // Automatic 3-second countdown & exit straight to Lobby after rolling animation lands when bankrupt
   const [autoExitSec, setAutoExitSec] = useState<number>(3);
   useEffect(() => {
     if (!iAmBankrupt || !lossDone || !onBankruptExit) return;
@@ -223,7 +219,6 @@ export function CapsaRoundResultModal({
           compact ? 'p-3.5 space-y-2.5' : 'p-6 space-y-4'
         }`}
       >
-        {/* Subtle Ambient Header Glow */}
         <div
           aria-hidden="true"
           className={`pointer-events-none absolute -top-20 left-1/2 -translate-x-1/2 w-72 h-36 rounded-full blur-3xl opacity-35 ${
@@ -231,7 +226,6 @@ export function CapsaRoundResultModal({
           }`}
         />
 
-        {/* Header: Round Winner Trophy & Badges */}
         <div className="relative text-center space-y-1">
           <div className="inline-flex items-center gap-1.5 px-3 py-0.5 rounded-full bg-[#242f45]/85 border border-white/15 text-[10px] font-extrabold uppercase tracking-[0.16em] text-[#98f0e0]">
             <span>👑</span>
@@ -287,7 +281,6 @@ export function CapsaRoundResultModal({
           </div>
         </div>
 
-        {/* Sorted Animated Leaderboard Rows (#1 Winner on top -> biggest minus at bottom) */}
         <div className={`relative ${compact ? 'space-y-1.5' : 'space-y-2'}`}>
           {sortedSettlements.map((s, rankIdx) => {
             const isWinnerRow = rankIdx === 0 && (s.seatIndex === result.winnerSeat || s.chipDelta >= 0);
@@ -352,7 +345,6 @@ export function CapsaRoundResultModal({
                           : 'bg-[#253044]/75 border-white/12'
                 }`}
               >
-                {/* Winner light sweep sheen */}
                 {isWinnerRow && (
                   <div
                     aria-hidden="true"
@@ -361,7 +353,6 @@ export function CapsaRoundResultModal({
                 )}
 
                 <div className="relative flex items-center justify-between gap-2.5">
-                  {/* Left: Rank Medal + Avatar + Name & Card Detail */}
                   <div className="flex items-center gap-2 sm:gap-2.5 min-w-0">
                     <span
                       className={`rounded-full font-black tabular-nums flex items-center justify-center shrink-0 ${
@@ -451,7 +442,6 @@ export function CapsaRoundResultModal({
                     </div>
                   </div>
 
-                  {/* Right: Animated Rolling Delta (0 -> +X / -X) + Rolling New Chip Balance */}
                   <div className="text-right tabular-nums shrink-0 leading-tight">
                     <p
                       className={`font-black tracking-tight ${
@@ -493,7 +483,6 @@ export function CapsaRoundResultModal({
                   </div>
                 </div>
 
-                {/* Animated Magnitude Bar along bottom edge of each row */}
                 {s.chipDelta !== 0 && (
                   <div
                     aria-hidden="true"
@@ -514,7 +503,6 @@ export function CapsaRoundResultModal({
           })}
         </div>
 
-        {/* Bankruptcy Self-Notice Banner when viewer's chips hit 0 */}
         {iAmBankrupt && (
           <div
             className={`relative rounded-2xl bg-gradient-to-r from-[#4c1c31]/90 to-[#361c34]/90 border border-[#ff6b8b]/65 text-center space-y-0.5 ${
@@ -534,7 +522,6 @@ export function CapsaRoundResultModal({
           </div>
         )}
 
-        {/* Footer Actions */}
         <div className="relative flex items-center justify-end gap-2 pt-0.5">
           {iAmBankrupt ? (
             <button

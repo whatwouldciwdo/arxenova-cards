@@ -1,3 +1,4 @@
+// coded by : arxenovasocial.com
 import { useEffect, useId, useState } from 'react';
 
 interface TurnGaugeProps {
@@ -7,10 +8,6 @@ interface TurnGaugeProps {
   size?: number;
 }
 
-/**
- * Smooth 60fps animated timeout gauge with luminous multi-stop gradient ring
- * (mint -> sky-cyan -> lavender, shifting to coral-crimson <= 5s).
- */
 export function TurnGauge({
   deadline,
   totalMs,

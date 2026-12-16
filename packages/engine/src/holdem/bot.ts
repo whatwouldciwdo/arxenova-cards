@@ -1,3 +1,4 @@
+// coded by : arxenovasocial.com
 import { createCryptoRng, createSeededRng, Rng } from '../core/rng.js';
 import { BotDifficulty } from '../types/capsa.js';
 import { FULL_DECK, StandardCardId } from '../types/cards.js';
@@ -9,10 +10,6 @@ export interface HoldemBotDecision {
   amount?: number;
 }
 
-/**
- * Lightweight Monte Carlo win/tie equity estimator using ONLY the bot's hole cards
- * and public community cards (100% fair — never inspects real opponent hands or deck).
- */
 function estimateEquity(
   holeCards: readonly StandardCardId[],
   communityCards: readonly StandardCardId[],
@@ -33,7 +30,6 @@ function estimateEquity(
   const deckCopy = [...pool];
 
   for (let iter = 0; iter < iterations; iter++) {
-    // Partial Fisher-Yates for only `neededTotal` draws (fast!)
     for (let i = 0; i < neededTotal; i++) {
       const swapIdx = i + rng.nextInt(deckCopy.length - i);
       const tmp = deckCopy[i]!;
@@ -79,9 +75,6 @@ function roundToBlindUnit(amount: number, unit: number): number {
   return Math.max(step, Math.round(amount / step) * step);
 }
 
-/**
- * Decides a legal Texas Hold'em move strictly from the bot's filtered client state.
- */
 export function decideHoldemBotMove(
   view: HoldemClientState,
   difficulty: BotDifficulty = 'medium',
@@ -101,7 +94,6 @@ export function decideHoldemBotMove(
     view.seats.filter((s) => s.inHand && !s.hasFolded && s.seatIndex !== view.mySeatIndex).length,
   );
 
-  // Position bonus: closer to dealer (late position) plays slightly wider
   const seatCount = Math.max(2, view.seats.length);
   const distFromDealer = (mySeat.seatIndex - view.dealerSeat + seatCount) % seatCount;
   const isLatePosition = distFromDealer === 0 || distFromDealer >= seatCount - 1;
@@ -113,7 +105,6 @@ export function decideHoldemBotMove(
     if (difficulty === 'easy') {
       strength = rawPre;
     } else {
-      // Adjust preflop strength slightly for multiway pots
       const multiwayPenalty = Math.min(0.14, (activeOpponents - 1) * 0.03);
       strength = Math.max(0.1, rawPre - multiwayPenalty + positionBonus);
     }
@@ -136,7 +127,6 @@ export function decideHoldemBotMove(
   const toCall = legal.canCall ? legal.callAmount : 0;
   const potOdds = toCall > 0 ? toCall / (pot + toCall) : 0;
 
-  // Helpers to build valid bet/raise/all-in safely within legal boundaries
   const makeAggressiveMove = (desiredTotal: number): HoldemBotDecision => {
     const clamped = Math.max(
       legal.minBetOrRaiseTo,
@@ -156,7 +146,6 @@ export function decideHoldemBotMove(
     return { action: 'fold' };
   };
 
-  // --- EASY BOT: loose, straightforward, occasional small bluff ---
   if (difficulty === 'easy') {
     if (legal.canCheck) {
       if (strength >= 0.72 && (legal.canBet || legal.canRaise) && roll() < 0.65) {
@@ -177,14 +166,12 @@ export function decideHoldemBotMove(
     return roll() < 0.12 ? { action: 'call' } : { action: 'fold' };
   }
 
-  // --- MEDIUM & HARD BOT: equity vs pot odds + adaptive sizing + controlled bluffs ---
   const bluffRate = difficulty === 'hard' ? (isLatePosition ? 0.16 : 0.09) : 0.07;
   const valueRaiseThreshold = difficulty === 'hard' ? 0.64 : 0.68;
   const monsterThreshold = difficulty === 'hard' ? 0.82 : 0.84;
 
   if (legal.canCheck) {
     if (strength >= monsterThreshold && (legal.canBet || legal.canRaise)) {
-      // Occasionally slow-play monsters on flop (20% on hard)
       if (difficulty === 'hard' && view.phase === 'FLOP' && roll() < 0.2) {
         return { action: 'check' };
       }
@@ -195,7 +182,6 @@ export function decideHoldemBotMove(
       const sizing = view.currentBet + Math.floor(pot * (0.45 + roll() * 0.25));
       return makeAggressiveMove(sizing);
     }
-    // Controlled bluff when checked to
     if (roll() < bluffRate && (legal.canBet || legal.canRaise)) {
       const sizing = view.currentBet + Math.max(view.config.bigBlind, Math.floor(pot * 0.55));
       return makeAggressiveMove(sizing);
@@ -203,7 +189,6 @@ export function decideHoldemBotMove(
     return { action: 'check' };
   }
 
-  // Facing a bet/raise: compare equity against pot odds
   if (strength >= monsterThreshold) {
     if ((legal.canRaise || legal.canBet) && roll() < 0.8) {
       const target =
@@ -223,13 +208,11 @@ export function decideHoldemBotMove(
     return { action: 'call' };
   }
 
-  // Profitable call based on equity vs pot odds (with slight tolerance for drawing hands preflop/flop)
   const drawSlack = view.phase === 'PREFLOP' || view.phase === 'FLOP' ? 0.04 : 0.01;
   if (strength + drawSlack >= potOdds) {
     return { action: 'call' };
   }
 
-  // Occasional controlled re-raise bluff on Hard when facing a small bet
   if (
     difficulty === 'hard' &&
     isLatePosition &&

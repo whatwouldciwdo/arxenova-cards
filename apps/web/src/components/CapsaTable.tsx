@@ -1,3 +1,4 @@
+// coded by : arxenovasocial.com
 import { CSSProperties, FormEvent, useEffect, useMemo, useRef, useState } from 'react';
 import {
   CapsaComboType,
@@ -112,14 +113,12 @@ export function CapsaTable() {
   const lastDealtRoundRef = useRef<number>(0);
   const dealTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
-  // Flying chips settlement animation before Round Result modal opens
   const [chipFlightResult, setChipFlightResult] = useState<CapsaRoundResult | null>(null);
   const [showRoundModal, setShowRoundModal] = useState(false);
   const lastResultRoundRef = useRef<number>(0);
   const roundModalTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const clearFlightTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
-  // In-table Player Profile (View Profile, Add Friend, Block, Report) & Invite / Tutorial / Shortcuts state
   const [profileTarget, setProfileTarget] = useState<PlayerProfileTarget | null>(null);
   const [showMyProfile, setShowMyProfile] = useState(false);
   const [showInviteModal, setShowInviteModal] = useState(false);
@@ -145,7 +144,6 @@ export function CapsaTable() {
 
   const state = activeRoom?.state;
 
-  // Clear animation timers cleanly on unmount (and reset refs for React StrictMode remounts)
   useEffect(() => {
     return () => {
       if (dealTimerRef.current) {
@@ -165,7 +163,6 @@ export function CapsaTable() {
     };
   }, []);
 
-  // Reset per-room animation refs if switching rooms without unmounting
   useEffect(() => {
     lastDealtRoundRef.current = 0;
     lastResultRoundRef.current = 0;
@@ -176,7 +173,6 @@ export function CapsaTable() {
     setIsDealing(false);
   }, [activeRoom?.roomId]);
 
-  // Trigger flying chips animation at ROUND_END before showing summary modal
   useEffect(() => {
     if (!state) return;
     if (state.phase === 'ROUND_END' && state.lastResult) {
@@ -213,9 +209,6 @@ export function CapsaTable() {
     }
   }, [state?.phase, state?.lastResult]);
 
-  // Trigger dealing animation & reset custom groups on each new round.
-  // NOTE: Timer is stored in dealTimerRef (not cancelled by effect cleanup) so
-  // PRE_PLAY_SHOW -> PLAYING transitions never abort setIsDealing(false).
   useEffect(() => {
     if (!state) return;
     if (
@@ -253,7 +246,6 @@ export function CapsaTable() {
     }
   }, [state?.phase, state?.roundNumber]);
 
-  // End dealing animation immediately once any card is played onto the table
   useEffect(() => {
     if (state?.tablePlay && isDealing) {
       if (dealTimerRef.current) {
@@ -264,7 +256,6 @@ export function CapsaTable() {
     }
   }, [state?.tablePlay, isDealing]);
 
-  // Turn countdown warning tick SFX whenever an active player's turn drops to <= 10 seconds
   useEffect(() => {
     if (!state || !soundEnabled) return;
     const countingDownNow = Boolean(activeRoom?.countdownSeconds && activeRoom.countdownSeconds > 0);
@@ -323,8 +314,6 @@ export function CapsaTable() {
 
   const hasLegalPlay = legalPlays.length > 0;
 
-  // Always-on Auto-Pass: triggers ONLY when it is our turn, a table play exists,
-  // we still hold cards, and literally ZERO legal card/combination in hand can beat the table.
   useEffect(() => {
     const waiting = Boolean(activeRoom?.isWaiting || state?.mySeatIndex === null);
     const myTurnNow =
@@ -391,7 +380,6 @@ export function CapsaTable() {
     lang,
   ]);
 
-  // Desktop keyboard shortcuts ref (updated every render so keydown listener stays fresh)
   const shortcutHandlerRef = useRef<(e: KeyboardEvent) => void>(() => {});
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => shortcutHandlerRef.current(e);
@@ -399,7 +387,6 @@ export function CapsaTable() {
     return () => window.removeEventListener('keydown', onKeyDown);
   }, []);
 
-  // Trigger dramatic combo banner ONLY on a new play (NEVER on Pass!)
   useEffect(() => {
     if (!state?.tablePlay) return;
     const playKey = `${state.roundNumber}:${state.tablePlay.seatIndex}:${state.tablePlay.combo.cards.join(',')}`;
@@ -471,7 +458,6 @@ export function CapsaTable() {
     return state.seats[idx] ?? null;
   };
 
-  // Counter-clockwise seat mapping (New Big2): Bottom (me or seat 0) -> Right (+1) -> Top (+2) -> Left (+3)
   const seatRight = state.seats.length === 4 ? getRelativeSeat(1) : state.seats[1] ?? null;
   const seatTop = state.seats.length === 4 ? getRelativeSeat(2) : state.seats[2] ?? null;
   const seatLeft = state.seats.length === 4 ? getRelativeSeat(3) : state.seats[3] ?? null;
@@ -661,7 +647,6 @@ export function CapsaTable() {
     );
   }
 
-  // Keep desktop keyboard shortcut handler up-to-date every render
   const orderedHandCards = [...customGroups.flat(), ...ungroupedSortedHand];
   shortcutHandlerRef.current = (e: KeyboardEvent) => {
     if (e.metaKey || e.ctrlKey || e.altKey) return;
@@ -761,7 +746,6 @@ export function CapsaTable() {
       }
       return;
     }
-    // Number keys 1-9, 0 select/deselect card positions 1..10 in hand
     if (state.phase === 'PLAYING' && /^[0-9]$/.test(e.key)) {
       const idx = e.key === '0' ? 9 : Number(e.key) - 1;
       const cid = orderedHandCards[idx];
@@ -838,7 +822,6 @@ export function CapsaTable() {
         isSlate ? 'slate-room-bg' : 'emerald-room-bg'
       }`}
     >
-      {/* TOP-LEFT FLOATING SCULPTED CLUSTER (Reference UI: Menu, Home, Combo Hints Toggle) */}
       <div
         className={`fixed z-30 flex items-center gap-1.5 ${
           compact ? 'top-2 left-2.5' : 'top-4 left-4 gap-2'
@@ -911,7 +894,6 @@ export function CapsaTable() {
           </button>
         )}
 
-        {/* Top-Left New Big2 Random Round Mission Bonus (e.g. 4 of a Kind x4, Flush x3, Win x2) */}
         {state.roundMission && state.phase !== 'WAITING' && (
           <RoundMissionBadge
             mission={state.roundMission}
@@ -939,7 +921,6 @@ export function CapsaTable() {
         )}
       </div>
 
-      {/* FLOATING SETTINGS MENU POPOVER (Top-Left) */}
       {menuOpen && (
         <div
           role="dialog"
@@ -1065,7 +1046,6 @@ export function CapsaTable() {
         </div>
       )}
 
-      {/* RECONNECTING BANNER (Shown cleanly when network drops mid-game) */}
       {(reconnecting || !socketConnected) && (
         <div
           role="status"
@@ -1081,7 +1061,6 @@ export function CapsaTable() {
         </div>
       )}
 
-      {/* TOP-RIGHT COMPACT ROOM STATUS / INVITE PILL */}
       <div
         className={`fixed z-20 flex items-center gap-1.5 ${
           compact ? 'top-2 right-2.5' : 'top-4 right-4'
@@ -1148,7 +1127,6 @@ export function CapsaTable() {
         </div>
       </div>
 
-      {/* FLOATING LEFT GLASS COMBO HINTS PANEL (Reference UI: translucent card on left!) */}
       {state.phase === 'PLAYING' && scannedCombos.length > 0 && comboPanelOpen && (
         <aside
           aria-label="Petunjuk Kombinasi di Tangan"
@@ -1197,13 +1175,11 @@ export function CapsaTable() {
         </aside>
       )}
 
-      {/* MAIN SCULPTED OVAL TABLE STAGE — Wide & Spacious on Mobile Landscape and Desktop */}
       <main
         className={`flex-1 min-h-0 relative flex items-center justify-center safe-area-x ${
           compact ? 'pt-5 pb-4 px-5' : 'pt-10 pb-8 px-8 sm:px-14'
         }`}
       >
-        {/* Sculpted Oval Outer Rail */}
         <div
           className={`relative w-full h-full flex items-center justify-center ${
             isSlate ? 'slate-table-rail' : 'emerald-table-rail'
@@ -1213,13 +1189,11 @@ export function CapsaTable() {
               : 'max-w-[1280px] max-h-[640px] rounded-[260px] p-4 sm:p-6'
           }`}
         >
-          {/* Recessed Matte Inner Felt */}
           <div
             className={`relative w-full h-full flex flex-col items-center justify-center text-center ${
               isSlate ? 'slate-table-felt' : 'emerald-table-felt'
             } ${compact ? 'rounded-[94px] px-8 py-2' : 'rounded-[238px] px-14 py-6'}`}
           >
-            {/* Subtle Center Table Label positioned cleanly below Top Seat capsule */}
             {!compact && !(isFrontComboPlay && tablePlayRelSeat === 2) && (
               <p className="absolute top-[54px] left-1/2 -translate-x-1/2 text-[10px] font-bold uppercase tracking-widest text-white/45 pointer-events-none whitespace-nowrap">
                 {activeRoom.name}
@@ -1227,18 +1201,15 @@ export function CapsaTable() {
               </p>
             )}
 
-            {/* Pre-Game 5-4-3-2-1 Countdown Overlay */}
             {isCountingDown && (
               <PreGameCountdownOverlay seconds={countdownSeconds} lang={lang} compact={compact} />
             )}
 
-            {/* Dealing Animation Overlay */}
             {isDealing &&
               !isCountingDown &&
               !state.tablePlay &&
               !state.myPendingShowDecision && <DealingOverlay />}
 
-            {/* Big Combo Burst Callout */}
             {comboBanner && (
               <div
                 key={comboBanner.key}
@@ -1264,7 +1235,6 @@ export function CapsaTable() {
               </div>
             )}
 
-            {/* Center Content: WAITING / PRE_PLAY_SHOW / PLAYED CARDS / FREE LEAD */}
             {state.phase === 'WAITING' ? (
               <div className={compact ? 'space-y-1.5' : 'space-y-3'}>
                 <p className={`font-extrabold text-[#f1f5ff] ${compact ? 'text-xs' : 'text-base'}`}>
@@ -1335,7 +1305,6 @@ export function CapsaTable() {
               </div>
             ) : state.phase === 'PRE_PLAY_SHOW' ? (
               state.myPendingShowDecision && state.myShowableOptions.length > 0 ? (
-                /* Transparent compact Show Off ×2 glass prompt right inside the oval */
                 <div
                   role="dialog"
                   aria-label="Pilihan Show Off"
@@ -1437,14 +1406,12 @@ export function CapsaTable() {
             ) : state.tablePlay ? (
               isFrontComboPlay ? (
                 <>
-                  {/* Subtle center turn readout while the active combo is fanned in front of its player */}
                   <p className={`font-semibold text-white/45 pointer-events-none ${compact ? 'text-[10px]' : 'text-xs'}`}>
                     {isMyTurn
                       ? t.yourTurn
                       : `Giliran ${state.seats[state.currentTurnSeat]?.displayName ?? ''}`}
                   </p>
 
-                  {/* Non-Pair Combo fanned directly in front of the player who slammed it (New Big2 style) */}
                   <div
                     className={`absolute z-20 flex flex-col items-center gap-1 pointer-events-none ${frontComboPositionClass}`}
                   >
@@ -1489,7 +1456,6 @@ export function CapsaTable() {
                   </div>
                 </>
               ) : (
-                /* SINGLE & PAIR stay cleanly centered on the felt */
                 <div className="flex flex-col items-center gap-1">
                   <div
                     className={`flex items-center gap-1.5 font-bold text-[#74c0fc] ${
@@ -1539,7 +1505,6 @@ export function CapsaTable() {
             )}
           </div>
 
-          {/* Flying Winner Chips & Floating Settlement Overlay */}
           {chipFlightResult && !isCountingDown && (
             <ChipFlightOverlay
               result={chipFlightResult}
@@ -1548,7 +1513,6 @@ export function CapsaTable() {
             />
           )}
 
-          {/* Real-time Throwable Props Flight + Impact Overlay */}
           <TableThrowOverlay
             throws={tableThrows}
             compact={compact}
@@ -1563,8 +1527,6 @@ export function CapsaTable() {
             }}
           />
 
-          {/* RIM-PERCHED SEAT ORBS (Top, Right, Left — Counter-Clockwise!) */}
-          {/* Top Seat perched on upper rail */}
           <div
             className={`absolute left-1/2 -translate-x-1/2 z-20 ${
               compact ? '-top-4' : '-top-7'
@@ -1601,7 +1563,6 @@ export function CapsaTable() {
             )}
           </div>
 
-          {/* Left Seat perched on left curved rail */}
           <div
             className={`absolute top-1/2 -translate-y-1/2 z-20 ${
               compact ? '-left-4' : '-left-7'
@@ -1638,7 +1599,6 @@ export function CapsaTable() {
             )}
           </div>
 
-          {/* Right Seat perched on right curved rail */}
           <div
             className={`absolute top-1/2 -translate-y-1/2 z-20 ${
               compact ? '-right-4' : '-right-7'
@@ -1675,7 +1635,6 @@ export function CapsaTable() {
             )}
           </div>
 
-          {/* MY SEAT ORB PERCHED ON BOTTOM CENTER OF THE OVAL RAIL (Exact mirror of Top/Left/Right SeatOrb) */}
           {!isWaitingSpectator && (
             <div
               className={`absolute left-1/2 -translate-x-1/2 z-30 flex flex-col items-center ${
@@ -1689,7 +1648,6 @@ export function CapsaTable() {
                   position="bottom"
                 />
               )}
-              {/* Name & Chips Capsule facing inward above the orb (matches SeatOrb matte slate plate) */}
               <button
                 type="button"
                 onClick={() => setShowMyProfile(true)}
@@ -1718,7 +1676,6 @@ export function CapsaTable() {
                 </p>
               </button>
 
-              {/* Circular Avatar / TurnGauge Orb anchored dead-center on the bottom oval rail */}
               <div className="relative flex items-center justify-center">
                 <button
                   type="button"
@@ -1754,7 +1711,6 @@ export function CapsaTable() {
                     <span className="text-[#eef3ff]">{mySeat?.avatar ?? user.avatar}</span>
                   )}
 
-                  {/* Single consistent bottom-edge status ribbon (matches PASS ribbon on opponent SeatOrbs) */}
                   {isMyPassed ? (
                     <span className="absolute -bottom-1.5 left-1/2 -translate-x-1/2 px-2 py-0.5 rounded-full bg-[#c2255c] border border-[#ffc9dc]/70 text-white text-[8px] font-black tracking-wider shadow whitespace-nowrap">
                       PASS
@@ -1766,7 +1722,6 @@ export function CapsaTable() {
                   ) : null}
                 </button>
 
-                {/* Show Off ×2 badge & expandable mini-cards anchored to the right so orb never shifts off center */}
                 {myShowOff && (
                   <div className="absolute left-full top-1/2 -translate-y-1/2 ml-2 flex items-center gap-1">
                     <button
@@ -1794,7 +1749,6 @@ export function CapsaTable() {
             </div>
           )}
 
-          {/* Bottom Seated Player indicator when viewing table in WAITING spectator status */}
           {seatBottomSpectated && (
             <div
               className={`absolute left-1/2 -translate-x-1/2 z-20 ${
@@ -1828,13 +1782,11 @@ export function CapsaTable() {
         </div>
       </main>
 
-      {/* BOTTOM DOCK: Chat (Left) + Timer/Avatar + 13-Card Hand with GROUP + Sculpted Action Cluster (Right) */}
       <footer
         className={`relative shrink-0 safe-area-x safe-area-b flex items-end justify-between gap-2 ${
           compact ? 'pb-1.5 pt-1' : 'px-4 pb-3 pt-2'
         }`}
       >
-        {/* Bottom-Left: Chat Floating Button (+ own mini profile pill only when waiting spectator) */}
         <div className="flex items-end gap-2 shrink-0">
           <button
             type="button"
@@ -1893,7 +1845,6 @@ export function CapsaTable() {
           )}
         </div>
 
-        {/* Center-Bottom + Right: WAITING Spectator Banner OR 13-Card Hand + Action Cluster */}
         {isWaitingSpectator ? (
           <div className="flex-1 min-w-0 flex items-center justify-between gap-2 glass-panel rounded-2xl px-3.5 py-2">
             <div className="flex items-center gap-2.5 min-w-0">
@@ -1934,9 +1885,7 @@ export function CapsaTable() {
           </div>
         ) : (
           <>
-            {/* Center-Bottom: Fixed-height 13-Card Hand + Floating "GROUP" Strip (table never resizes on group/ungroup!) */}
             <div className="flex-1 min-w-0 relative flex flex-col items-center">
-          {/* Floating GROUP / UNGROUP pill strip directly above selected cards */}
           {selected.length > 0 && state.phase === 'PLAYING' && (
             <div
               className={`absolute left-1/2 -translate-x-1/2 z-30 flex items-center gap-1.5 whitespace-nowrap ${
@@ -1976,7 +1925,6 @@ export function CapsaTable() {
             </div>
           )}
 
-          {/* Hand Cards Row — locked constant height so adding/removing card groups NEVER shrinks or grows the oval table */}
           <div
             className={`w-full overflow-x-auto no-scrollbar flex items-end ${
               compact ? 'h-[94px]' : 'h-[116px] sm:h-[140px]'
@@ -1996,7 +1944,6 @@ export function CapsaTable() {
                   compact ? 'gap-1.5' : 'gap-2.5'
                 }`}
               >
-                {/* Player-defined Custom Groups */}
                 {customGroups.map((grpCards, gIdx) => {
                   const evalGrp = evaluateCombo(grpCards);
                   const grpLabel = evalGrp ? formatComboLabel(evalGrp.type) : `G${gIdx + 1}`;
@@ -2043,7 +1990,6 @@ export function CapsaTable() {
                   );
                 })}
 
-                {/* Remaining Sorted Ungrouped Hand */}
                 {ungroupedSortedHand.length > 0 && (
                   <div className={`flex items-end ${compact ? 'pb-0.5' : 'gap-1 pb-1'}`}>
                     {ungroupedSortedHand.map((cardId, idx) => (
@@ -2067,16 +2013,13 @@ export function CapsaTable() {
           </div>
         </div>
 
-        {/* Bottom-Right: Sculpted Action Cluster (Reference UI: mini pills top + Pink Pass & Cyan Play bottom!) */}
         <div className={`relative flex flex-col items-end shrink-0 ${compact ? 'gap-1' : 'gap-1.5'}`}>
-          {/* Floating Auto-Pass indicator (absolute so it never shifts footer/table height) */}
           {autoPassing && (
             <span className="pointer-events-none absolute -top-6 right-0 whitespace-nowrap px-2.5 py-0.5 rounded-full bg-[#ffe399]/20 border border-[#ffe399]/60 text-[#ffe6a3] text-[10px] font-bold animate-pulse">
               {lang === 'id' ? 'Tidak ada kartu lawan • Auto-Pass...' : 'No legal play • Auto-passing...'}
             </span>
           )}
 
-          {/* Top Mini Utility Pills: Sort + Hint */}
           <div className="flex items-center gap-1">
             <button
               type="button"
@@ -2103,7 +2046,6 @@ export function CapsaTable() {
             </button>
           </div>
 
-          {/* Primary Action Pills: Coral-Pink PASS + Luminous Cyan BANTING */}
           <div className="flex items-center gap-1.5">
             <button
               type="button"
@@ -2140,7 +2082,6 @@ export function CapsaTable() {
         )}
       </footer>
 
-      {/* FLOATING GLASS CHAT DRAWER (Bottom-Left) */}
       {chatOpen && (
         <aside
           aria-label="Chat Meja"
@@ -2206,7 +2147,6 @@ export function CapsaTable() {
         </aside>
       )}
 
-      {/* REPORT PLAYER MODAL (Multiplayer Safety) */}
       {reportTarget && (
         <div
           role="dialog"
@@ -2274,7 +2214,6 @@ export function CapsaTable() {
         </div>
       )}
 
-      {/* IN-TABLE PLAYER PROFILE MODAL (View Profile, Stats, Add Friend, Block, Report) */}
       {profileTarget && (
         <PlayerProfileModal
           target={profileTarget}
@@ -2354,7 +2293,6 @@ export function CapsaTable() {
         </div>
       )}
 
-      {/* ROUND RESULT MODAL (opens after flying chips animation finishes) */}
       {state.phase === 'ROUND_END' && state.lastResult && showRoundModal && !isCountingDown && (
         <CapsaRoundResultModal
           result={state.lastResult}
@@ -2375,9 +2313,6 @@ export function CapsaTable() {
   );
 }
 
-/**
- * Rim-perched circular opponent orb (clickable to inspect player profile & add friend).
- */
 function SeatOrb({
   seat,
   compact,
@@ -2424,7 +2359,6 @@ function SeatOrb({
   onOpenProfile: () => void;
   onToggleShowOff: () => void;
 }) {
-  // Position the persistent PASS callout tag cleanly facing inward toward the felt
   const passTagPositionClass =
     position === 'top'
       ? 'top-full left-1/2 -translate-x-1/2 mt-1'
@@ -2439,7 +2373,6 @@ function SeatOrb({
       }`}
     >
       <div className="relative flex flex-col items-center">
-        {/* Circular Avatar Orb with Active Turn Ring (clickable to view player profile & add friend) */}
         <button
           type="button"
           onClick={onOpenProfile}
@@ -2465,7 +2398,6 @@ function SeatOrb({
             <span className="text-[#eef3ff]">{seat.avatar}</span>
           )}
 
-          {/* Card Count Chip Badge (top-right of orb) */}
           <span
             className={`absolute -top-1 -right-1 rounded-full bg-gradient-to-br from-[#63e6be] to-[#50b8f7] text-[#0d1f33] font-black tabular-nums shadow flex items-center justify-center ${
               compact ? 'min-w-[18px] h-[18px] text-[9px] px-1' : 'min-w-[22px] h-[22px] text-[11px] px-1'
@@ -2475,7 +2407,6 @@ function SeatOrb({
             {seat.cardCount}
           </span>
 
-          {/* Persistent BANKRUPT / PASS pill or Offline/Autopilot indicator tucked across bottom edge of orb */}
           {isBankrupt ? (
             <span className="absolute -bottom-1.5 px-2 py-0.5 rounded-full bg-gradient-to-r from-[#ff6b8b] to-[#c92a54] border border-[#ffd2df]/80 text-white text-[7px] font-black tracking-wider shadow whitespace-nowrap">
               BANGKRUT
@@ -2494,7 +2425,6 @@ function SeatOrb({
           ) : null}
         </button>
 
-        {/* Name & Chips Capsule beneath orb (also opens player profile) */}
         <button
           type="button"
           onClick={onOpenProfile}
@@ -2521,7 +2451,6 @@ function SeatOrb({
           </button>
         )}
 
-        {/* Prominent Persistent PASS Callout facing inward toward the table until table resets */}
         {isPassed && (
           <div
             className={`pointer-events-none absolute z-30 animate-show-reveal ${passTagPositionClass}`}
@@ -2537,7 +2466,6 @@ function SeatOrb({
         )}
       </div>
 
-      {/* Compact Inline Show Off Mini-Cards right beside the player's orb */}
       {showOff && showOffOpen && (
         <div className="flex items-center gap-0.5 glass-panel rounded-xl px-1.5 py-1 animate-show-reveal">
           <span className="text-[9px] font-black text-[#ffe399] mr-0.5">
@@ -2549,7 +2477,6 @@ function SeatOrb({
         </div>
       )}
 
-      {/* Quick Reaction / Short Chat Speech Bubble right beside opponent avatar */}
       {speechBubble && (
         <AvatarSpeechBubble text={speechBubble} compact={compact} position={position} />
       )}
@@ -2566,8 +2493,6 @@ function ChipFlightOverlay({
   mySeatIdx: number;
   compact: boolean;
 }) {
-  // Seat coordinates in percentage relative to the oval table container
-  // Counter-clockwise: 0=Bottom (me), 1=Right, 2=Top, 3=Left
   const seatCoords: Record<number, { x: number; y: number }> = {
     0: { x: 50, y: 94 },
     1: { x: 94, y: 50 },
@@ -2611,7 +2536,6 @@ function ChipFlightOverlay({
       className="pointer-events-none absolute inset-0 z-30 overflow-visible"
       aria-hidden="true"
     >
-      {/* Golden poker chips flying from losing seats to the winner seat */}
       {chips.map((c) => (
         <img
           key={c.id}
@@ -2634,7 +2558,6 @@ function ChipFlightOverlay({
         />
       ))}
 
-      {/* Floating + / - chip settlement numbers over each seat */}
       {result.settlements.map((s) => {
         if (s.chipDelta === 0) return null;
         const rel = (s.seatIndex - mySeatIdx + 4) % 4;
@@ -2956,7 +2879,6 @@ function RoundMissionBadge({
       } ${compact ? 'px-2 py-1 max-w-[144px]' : 'px-3 py-1.5 max-w-[230px]'}`}
     >
       <div className="flex items-center gap-1.5">
-        {/* Crisp miniature playing-card motif matching New Big2 mission indicator */}
         <span className="inline-flex items-center gap-0.5 shrink-0" aria-hidden="true">
           {miniTiles.map((tile, idx) => (
             <span
@@ -2974,7 +2896,6 @@ function RoundMissionBadge({
           ))}
         </span>
 
-        {/* Gold multiplier + live x2 Show Off stack tag */}
         <span
           className={`font-black tabular-nums leading-none text-[#ffe399] ${
             compact ? 'text-xs' : 'text-sm'

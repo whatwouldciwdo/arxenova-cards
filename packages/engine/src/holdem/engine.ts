@@ -1,3 +1,4 @@
+// coded by : arxenovasocial.com
 import { createShuffledDeck } from '../core/deck.js';
 import { StandardCardId } from '../types/cards.js';
 import {
@@ -26,14 +27,46 @@ export type HoldemActionResult =
   | { ok: true; state: HoldemEngineState; handResult?: HoldemHandResult }
   | { ok: false; error: string };
 
-/**
- * Creates an initial Hold'em table state in WAITING phase.
- */
 export function createHoldemState(
   players: HoldemPlayerInput[],
   partialConfig?: Partial<HoldemConfig>,
 ): HoldemEngineState {
-  const config: HoldemConfig = { ...DEFAULT_HOLDEM_CONFIG, ...partialConfig };
+  const raw = { ...DEFAULT_HOLDEM_CONFIG, ...partialConfig };
+  const safeSmallBlind =
+    Number.isFinite(raw.smallBlind) && raw.smallBlind > 0
+      ? Math.floor(raw.smallBlind)
+      : DEFAULT_HOLDEM_CONFIG.smallBlind;
+  const safeBigBlind =
+    Number.isFinite(raw.bigBlind) && raw.bigBlind >= safeSmallBlind
+      ? Math.floor(raw.bigBlind)
+      : Math.max(safeSmallBlind * 2, DEFAULT_HOLDEM_CONFIG.bigBlind);
+  const safeMinBuyIn =
+    Number.isFinite(raw.minBuyIn) && raw.minBuyIn >= safeBigBlind
+      ? Math.floor(raw.minBuyIn)
+      : safeBigBlind * 20;
+  const safeMaxBuyIn =
+    Number.isFinite(raw.maxBuyIn) && raw.maxBuyIn >= safeMinBuyIn
+      ? Math.floor(raw.maxBuyIn)
+      : Math.max(safeMinBuyIn, safeBigBlind * 100);
+  const safeMaxSeats: 6 | 9 = raw.maxSeats === 9 ? 9 : 6;
+  const safeTurnMs =
+    Number.isFinite(raw.turnTimeoutMs) && raw.turnTimeoutMs >= 3_000
+      ? Math.floor(raw.turnTimeoutMs)
+      : DEFAULT_HOLDEM_CONFIG.turnTimeoutMs;
+  const safeTimeBankMs =
+    Number.isFinite(raw.timeBankMs) && raw.timeBankMs >= 0
+      ? Math.floor(raw.timeBankMs)
+      : DEFAULT_HOLDEM_CONFIG.timeBankMs;
+
+  const config: HoldemConfig = {
+    smallBlind: safeSmallBlind,
+    bigBlind: safeBigBlind,
+    minBuyIn: safeMinBuyIn,
+    maxBuyIn: safeMaxBuyIn,
+    maxSeats: safeMaxSeats,
+    turnTimeoutMs: safeTurnMs,
+    timeBankMs: safeTimeBankMs,
+  };
   if (players.length < 2 || players.length > config.maxSeats) {
     throw new Error(`Texas Hold'em requires 2 to ${config.maxSeats} players`);
   }
@@ -104,7 +137,6 @@ export function calculateSidePots(seats: readonly HoldemSeatState[]): HoldemPot[
       .sort((a, b) => a - b);
 
     if (eligible.length === 0) {
-      // Defensive fallback: attach dead slice to last pot with eligible players
       const prevPot = rawPots[rawPots.length - 1];
       if (prevPot) {
         prevPot.amount += amount;
@@ -159,13 +191,6 @@ function postChips(seat: HoldemSeatState, rawAmount: number): number {
   return paid;
 }
 
-/**
- * Starts a new Texas Hold'em hand:
- * - Rotates Dealer button clockwise among eligible players (stack > 0 & not sitting out)
- * - Handles Heads-Up rule (Dealer = Small Blind, acts first preflop)
- * - Posts Small Blind & Big Blind automatically
- * - Deals 2 hole cards to each active seat using CSPRNG (or deterministic seed)
- */
 export function startHoldemHand(
   prevState: HoldemEngineState,
   seed?: number | string,
@@ -193,7 +218,6 @@ export function startHoldemHand(
     };
   });
 
-  // Rotate dealer button clockwise on hand 2+, or pick first eligible on hand 1
   const dealerSeat =
     prevState.handNumber === 0
       ? seats.find((s) => s.inHand)!.seatIndex
@@ -206,7 +230,6 @@ export function startHoldemHand(
     : findNextSeatMatching(seats, dealerSeat, (s) => s.inHand)!;
   const bigBlindSeat = findNextSeatMatching(seats, smallBlindSeat, (s) => s.inHand)!;
 
-  // Deal 2 hole cards to every active player (clockwise starting from SB)
   for (let round = 0; round < 2; round++) {
     for (let offset = 0; offset < seats.length; offset++) {
       const idx = (smallBlindSeat + offset) % seats.length;
@@ -216,7 +239,6 @@ export function startHoldemHand(
     }
   }
 
-  // Post Small Blind & Big Blind
   const sbSeatObj = seats[smallBlindSeat]!;
   const sbPaid = postChips(sbSeatObj, prevState.config.smallBlind);
   sbSeatObj.lastAction = { type: 'sb', amount: sbPaid };
@@ -248,17 +270,13 @@ export function startHoldemHand(
     handHistory: prevState.handHistory,
   };
 
-  // Preflop first-to-act: Heads-Up -> SB (dealer); 3+ -> UTG (left of BB)
   const firstCandidateStart = isHeadsUp ? bigBlindSeat : bigBlindSeat;
-  // Wait: in Heads-Up, findNextSeatMatching(seats, bigBlindSeat, ...) returns smallBlindSeat!
-  // In 3+, findNextSeatMatching(seats, bigBlindSeat, ...) returns UTG!
   const firstToAct = findNextSeatMatching(
     seats,
     firstCandidateStart,
     (s) => s.inHand && !s.hasFolded && !s.isAllIn,
   );
 
-  // Edge case: blinds put everyone (or all but one who already covers) all-in immediately!
   const nonAllInAlive = seats.filter((s) => s.inHand && !s.hasFolded && !s.isAllIn);
   const someoneOwesChips = nonAllInAlive.some((s) => s.currentBet < currentBet);
   if (firstToAct === null || (nonAllInAlive.length <= 1 && !someoneOwesChips)) {
@@ -271,9 +289,6 @@ export function startHoldemHand(
   };
 }
 
-/**
- * Returns the exact set of legal actions and valid bet/raise boundaries for a player.
- */
 export function getHoldemLegalActions(
   state: HoldemEngineState,
   playerId: string,
@@ -298,7 +313,6 @@ export function getHoldemLegalActions(
   const callAmount = Math.min(toCall, seat.stack);
 
   const canBet = state.currentBet === 0 && seat.stack > 0;
-  // Standard WSOP/TDA rule: cannot re-raise if already acted on this street and facing only a short all-in
   const canRaise =
     state.currentBet > 0 && !seat.hasActedThisStreet && maxTotal > state.currentBet;
 
@@ -323,10 +337,6 @@ export function getHoldemLegalActions(
   };
 }
 
-/**
- * Applies a player's betting action ('fold' | 'check' | 'call' | 'bet' | 'raise' | 'all_in').
- * For 'bet' and 'raise', `amount` is the TOTAL street bet target (e.g., raise to 2500).
- */
 export function applyHoldemAction(
   state: HoldemEngineState,
   playerId: string,
@@ -482,14 +492,12 @@ export function applyHoldemAction(
     lastActorAction,
   };
 
-  // 1. Check if everyone else folded -> immediate fold win!
   const remainingAlive = seats.filter((s) => s.inHand && !s.hasFolded);
   if (remainingAlive.length === 1) {
     const resolved = resolveFoldWin(nextBase, remainingAlive[0]!.seatIndex);
     return { ok: true, state: resolved, handResult: resolved.lastResult! };
   }
 
-  // 2. Find next player who still needs to act on this street
   const nextTurn = findNextSeatMatching(
     seats,
     actorIdx,
@@ -510,7 +518,6 @@ export function applyHoldemAction(
     };
   }
 
-  // 3. Current street betting is complete -> advance street or showdown
   const advanced = advanceStreetOrShowdown(nextBase);
   return {
     ok: true,
@@ -524,7 +531,6 @@ function advanceStreetOrShowdown(state: HoldemEngineState): HoldemEngineState {
     return resolveShowdown(state);
   }
 
-  // If <= 1 non-folded player still has chips to bet, run out remaining community cards directly!
   const canStillBet = state.seats.filter((s) => s.inHand && !s.hasFolded && !s.isAllIn);
   if (canStillBet.length <= 1) {
     return runOutToShowdown(state);
@@ -535,17 +541,14 @@ function advanceStreetOrShowdown(state: HoldemEngineState): HoldemEngineState {
   let nextPhase: HoldemPhase;
 
   if (state.phase === 'PREFLOP') {
-    // Burn 1, deal 3 (Flop)
     deck.shift();
     communityCards.push(deck.shift()!, deck.shift()!, deck.shift()!);
     nextPhase = 'FLOP';
   } else if (state.phase === 'FLOP') {
-    // Burn 1, deal 1 (Turn)
     deck.shift();
     communityCards.push(deck.shift()!);
     nextPhase = 'TURN';
   } else {
-    // Burn 1, deal 1 (River)
     deck.shift();
     communityCards.push(deck.shift()!);
     nextPhase = 'RIVER';
@@ -558,7 +561,6 @@ function advanceStreetOrShowdown(state: HoldemEngineState): HoldemEngineState {
     lastAction: s.hasFolded || s.isAllIn ? s.lastAction : undefined,
   }));
 
-  // Postflop always starts clockwise from Dealer button
   const firstToAct = findNextSeatMatching(
     seats,
     state.dealerSeat,
@@ -595,11 +597,11 @@ function runOutToShowdown(state: HoldemEngineState): HoldemEngineState {
   const communityCards = [...state.communityCards];
 
   if (communityCards.length === 0) {
-    deck.shift(); // burn
+    deck.shift();
     communityCards.push(deck.shift()!, deck.shift()!, deck.shift()!);
   }
   while (communityCards.length < 5 && deck.length >= 2) {
-    deck.shift(); // burn
+    deck.shift();
     communityCards.push(deck.shift()!);
   }
 
@@ -699,7 +701,6 @@ function resolveShowdown(state: HoldemEngineState): HoldemEngineState {
 
     if (winners.length === 0) continue;
 
-    // Order winners clockwise from left of dealer so odd chip goes to earliest position
     const orderedWinners = [...winners].sort((a, b) => {
       const da = (a - state.dealerSeat - 1 + seats.length) % seats.length;
       const db = (b - state.dealerSeat - 1 + seats.length) % seats.length;
@@ -786,10 +787,6 @@ function buildSettlements(
     });
 }
 
-/**
- * Produces a strictly filtered per-player view (TH-04 information hiding).
- * Opponent hole cards are NEVER included unless the hand reached SHOWDOWN without folding.
- */
 export function toHoldemClientState(
   state: HoldemEngineState,
   viewerId: string,

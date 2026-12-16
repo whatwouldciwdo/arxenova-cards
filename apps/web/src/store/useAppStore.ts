@@ -1,3 +1,4 @@
+// coded by : arxenovasocial.com
 import { create } from 'zustand';
 import { io, Socket } from 'socket.io-client';
 import { findLegalPlays } from '@arxenova/engine';
@@ -352,7 +353,6 @@ export const useAppStore = create<AppState>((set, get) => ({
         payload.state.roundNumber > prevRound &&
         (nextPhase === 'PRE_PLAY_SHOW' || nextPhase === 'PLAYING');
 
-      // Detect if any seat (human or bot) just passed
       const someoneJustPassed =
         prevRoom &&
         nextVersion > prevVersion &&
@@ -378,7 +378,6 @@ export const useAppStore = create<AppState>((set, get) => ({
             !latestSpectator && latest.state.currentTurnSeat === latest.state.mySeatIndex;
 
           if (isMine) {
-            // Avoid a false-alarm "Your Turn!" chime if zero legal plays will immediately auto-pass
             const canAct =
               latest.state.tablePlay === null ||
               findLegalPlays(
@@ -409,7 +408,6 @@ export const useAppStore = create<AppState>((set, get) => ({
         sound.playPass();
       }
 
-      // Play clear turn cue whenever Capsa transitions into PLAYING or advances turns
       if (!isNewRound && nextPhase === 'PLAYING') {
         const enteredPlayingFromShow = prevPhase === 'PRE_PLAY_SHOW';
         const sameRoundStep =
@@ -428,7 +426,6 @@ export const useAppStore = create<AppState>((set, get) => ({
         }
       }
 
-      // Suppress unused warning when isSpectator is only needed for readability
       void isSpectator;
 
       set({ activeRoom: payload, activeHoldemRoom: null });
@@ -459,7 +456,6 @@ export const useAppStore = create<AppState>((set, get) => ({
         const activeCount = payload.state.seats.filter((s) => s.inHand).length;
         sound.playPokerDeal(activeCount);
 
-        // Play first-turn alert right after hole cards finish dealing
         if (nextTurnSeat !== null) {
           setTimeout(() => {
             const latest = get().activeHoldemRoom;
@@ -472,12 +468,10 @@ export const useAppStore = create<AppState>((set, get) => ({
           }, 880);
         }
       } else if (sameHandStep) {
-        // 1. Always play the exact Poker action sound (Check, Call, Bet, Raise, All-In, Fold)
         if (payload.state.lastActorAction) {
           sound.playPokerAction(payload.state.lastActorAction.type);
         }
 
-        // 2. If Flop / Turn / River just opened, play silky staggered card flip sound right after the closing action
         if (boardExpanded) {
           const prevC = prevBoardLen;
           const nextC = nextBoardLen;
@@ -486,7 +480,6 @@ export const useAppStore = create<AppState>((set, get) => ({
           }, 150);
         }
 
-        // 3. Play clear turn cue (Your Turn bell chime vs Opponent soft turn tick)
         const turnAdvanced =
           nextPhase !== 'WAITING' &&
           nextPhase !== 'SHOWDOWN' &&
@@ -496,10 +489,10 @@ export const useAppStore = create<AppState>((set, get) => ({
         if (turnAdvanced) {
           const delayMs =
             boardExpanded && prevBoardLen === 0 && nextBoardLen >= 3
-              ? 680 // After 3-card Flop finishes flipping
+              ? 680
               : boardExpanded
-                ? 420 // After Turn / River card flips
-                : 170; // Right after previous player's Check/Call/Raise sound
+                ? 420
+                : 170;
           setTimeout(() => {
             const latest = get().activeHoldemRoom;
             if (!latest || latest.state.version !== nextVersion) return;

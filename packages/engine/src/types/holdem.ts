@@ -1,3 +1,4 @@
+// coded by : arxenovasocial.com
 import { BotDifficulty } from './capsa.js';
 import { Rank, StandardCardId } from './cards.js';
 
@@ -49,10 +50,10 @@ export const HOLDEM_CATEGORY_RANK: Record<HoldemHandCategory, number> = {
 
 export interface EvaluatedHoldemHand {
   category: HoldemHandCategory;
-  categoryRank: number; // 0..9
-  tiebreakers: number[]; // descending high-to-low values for comparisons
-  score: number; // comparable integer: higher always wins, equal = exact tie
-  bestCards: StandardCardId[]; // exact 5 cards making the best hand
+  categoryRank: number;
+  tiebreakers: number[];
+  score: number;
+  bestCards: StandardCardId[];
   label: string;
 }
 

@@ -1,3 +1,4 @@
+// coded by : arxenovasocial.com
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -23,6 +24,7 @@ import {
 export interface StoredUser extends UserProfile {
   passwordHash?: string;
   googleId?: string;
+  lastBankruptcyClaimAt?: string;
   createdAt: string;
   lastLoginAt: string;
 }
@@ -47,12 +49,12 @@ interface StoredMatchRecord {
 
 interface JsonDbSchema {
   users: Record<string, StoredUser>;
-  emailIndex: Record<string, string>; // lowercased email -> userId
-  usernameIndex: Record<string, string>; // lowercased username -> userId
+  emailIndex: Record<string, string>;
+  usernameIndex: Record<string, string>;
   transactions: WalletTransaction[];
   matchRecords: StoredMatchRecord[];
   reports: PlayerReport[];
-  blocks: Record<string, string[]>; // blockerId -> blockedId[]
+  blocks: Record<string, string[]>;
   friendships: StoredFriendship[];
 }
 
@@ -79,12 +81,24 @@ const DATA_DIR = path.resolve(process.cwd(), 'data');
 const DB_FILE = path.join(DATA_DIR, 'db.json');
 
 export const INITIAL_CHIPS = 100_000;
+export const MAX_CHIPS_CAP = 999_999_999_999;
 export const BANKRUPTCY_CLAIM_AMOUNT = 100_000;
+export const BANKRUPTCY_RELIEF_COOLDOWN_MS = 12 * 60 * 60 * 1000;
 export const DAILY_BONUS_CHIPS = 50_000;
 export const DAILY_BONUS_XP = 15;
 export const REFILL_THRESHOLD = 5_000;
 export const REFILL_AMOUNT = 50_000;
-export const REFILL_COOLDOWN_MS = 60 * 60 * 1000; // 1 hour
+export const REFILL_COOLDOWN_MS = 60 * 60 * 1000;
+export const MAX_BLOCKS_PER_USER = 200;
+
+function clampChips(value: number): number {
+  if (!Number.isFinite(value)) return 0;
+  return Math.min(MAX_CHIPS_CAP, Math.max(0, Math.floor(value)));
+}
+
+function escapeLikePattern(q: string): string {
+  return q.replace(/[\\%_]/g, '\\$&');
+}
 
 const DEFAULT_STATS: UserProfile['stats'] = {
   capsa: {
@@ -139,14 +153,15 @@ function normalizeUser(raw: Partial<StoredUser> & { id: string }): StoredUser {
     email: raw.email,
     passwordHash: raw.passwordHash,
     googleId: raw.googleId,
-    chips: Math.max(0, Math.floor(Number(raw.chips ?? INITIAL_CHIPS))),
+    chips: clampChips(Number(raw.chips ?? INITIAL_CHIPS)),
     level: computedLevel,
     xp,
     blockedUserIds: Array.isArray(raw.blockedUserIds) ? [...raw.blockedUserIds] : [],
     stats,
     lastDailyBonusAt: raw.lastDailyBonusAt,
     lastRefillAt: raw.lastRefillAt,
-    bankruptcyClaimAmount: Math.max(0, Math.floor(Number(raw.bankruptcyClaimAmount ?? 0))),
+    lastBankruptcyClaimAt: raw.lastBankruptcyClaimAt,
+    bankruptcyClaimAmount: clampChips(Number(raw.bankruptcyClaimAmount ?? 0)),
     createdAt: raw.createdAt || now,
     lastLoginAt: raw.lastLoginAt || now,
   };
@@ -184,16 +199,36 @@ export class Database {
   private pool: Pool | null = null;
   private pgConfig: ResolvedPgConfig | null = null;
   private mode: 'postgres' | 'json' = 'json';
+  private userLocks = new Map<string, Promise<unknown>>();
   private data: JsonDbSchema = {
-    users: {},
-    emailIndex: {},
-    usernameIndex: {},
+    users: Object.create(null) as Record<string, StoredUser>,
+    emailIndex: Object.create(null) as Record<string, string>,
+    usernameIndex: Object.create(null) as Record<string, string>,
     transactions: [],
     matchRecords: [],
     reports: [],
-    blocks: {},
+    blocks: Object.create(null) as Record<string, string[]>,
     friendships: [],
   };
+
+  private async withUserLock<T>(userId: string, task: () => Promise<T>): Promise<T> {
+    const prev = this.userLocks.get(userId) ?? Promise.resolve();
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const chain = prev.then(() => gate);
+    this.userLocks.set(userId, chain);
+    await prev;
+    try {
+      return await task();
+    } finally {
+      release();
+      if (this.userLocks.get(userId) === chain) {
+        this.userLocks.delete(userId);
+      }
+    }
+  }
 
   constructor() {
     const databaseUrl = process.env.DATABASE_URL?.trim();
@@ -278,6 +313,7 @@ export class Database {
         stats JSONB NOT NULL,
         last_daily_bonus_at TIMESTAMPTZ,
         last_refill_at TIMESTAMPTZ,
+        last_bankruptcy_claim_at TIMESTAMPTZ,
         bankruptcy_claim_amount BIGINT NOT NULL DEFAULT 0,
         created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
         last_login_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
@@ -285,6 +321,7 @@ export class Database {
       ALTER TABLE users ADD COLUMN IF NOT EXISTS username TEXT;
       ALTER TABLE users ADD COLUMN IF NOT EXISTS xp INT NOT NULL DEFAULT 0;
       ALTER TABLE users ADD COLUMN IF NOT EXISTS bankruptcy_claim_amount BIGINT NOT NULL DEFAULT 0;
+      ALTER TABLE users ADD COLUMN IF NOT EXISTS last_bankruptcy_claim_at TIMESTAMPTZ;
       CREATE INDEX IF NOT EXISTS idx_users_email_lower ON users (LOWER(email));
 
       CREATE TABLE IF NOT EXISTS wallet_transactions (
@@ -474,10 +511,13 @@ export class Database {
         const raw = fs.readFileSync(DB_FILE, 'utf-8');
         const parsed = JSON.parse(raw) as Partial<JsonDbSchema>;
         if (parsed && typeof parsed === 'object') {
-          const users: Record<string, StoredUser> = {};
-          const emailIndex: Record<string, string> = {};
-          const usernameIndex: Record<string, string> = {};
-          const blocks: Record<string, string[]> = parsed.blocks ?? {};
+          const users = Object.create(null) as Record<string, StoredUser>;
+          const emailIndex = Object.create(null) as Record<string, string>;
+          const usernameIndex = Object.create(null) as Record<string, string>;
+          const blocks = Object.create(null) as Record<string, string[]>;
+          for (const [bid, blist] of Object.entries(parsed.blocks ?? {})) {
+            if (Array.isArray(blist)) blocks[bid] = blist.filter((v): v is string => typeof v === 'string');
+          }
           for (const [id, u] of Object.entries(parsed.users ?? {})) {
             const normalized = normalizeUser({
               ...u,
@@ -505,14 +545,16 @@ export class Database {
         }
       }
     } catch (err) {
-      console.warn('[DB] Failed to load existing db.json, starting fresh:', err);
+      console.error('[DB] Failed to load existing db.json:', err);
     }
   }
 
   private saveJson(): void {
     try {
       fs.mkdirSync(DATA_DIR, { recursive: true });
-      fs.writeFileSync(DB_FILE, JSON.stringify(this.data, null, 2), 'utf-8');
+      const tmpFile = `${DB_FILE}.tmp`;
+      fs.writeFileSync(tmpFile, JSON.stringify(this.data, null, 2), 'utf-8');
+      fs.renameSync(tmpFile, DB_FILE);
     } catch (err) {
       console.error('[DB] Failed to persist db.json:', err);
     }
@@ -537,7 +579,10 @@ export class Database {
       stats: rawStats,
       lastDailyBonusAt: row.last_daily_bonus_at ? new Date(String(row.last_daily_bonus_at)).toISOString() : undefined,
       lastRefillAt: row.last_refill_at ? new Date(String(row.last_refill_at)).toISOString() : undefined,
-      bankruptcyClaimAmount: Math.max(0, Math.floor(Number(row.bankruptcy_claim_amount ?? 0))),
+      lastBankruptcyClaimAt: row.last_bankruptcy_claim_at
+        ? new Date(String(row.last_bankruptcy_claim_at)).toISOString()
+        : undefined,
+      bankruptcyClaimAmount: clampChips(Number(row.bankruptcy_claim_amount ?? 0)),
       createdAt: row.created_at ? new Date(String(row.created_at)).toISOString() : new Date().toISOString(),
       lastLoginAt: row.last_login_at ? new Date(String(row.last_login_at)).toISOString() : new Date().toISOString(),
     });
@@ -545,7 +590,9 @@ export class Database {
 
   async getBlockedIds(userId: string): Promise<string[]> {
     if (!this.pool) {
-      return [...(this.data.blocks[userId] ?? this.data.users[userId]?.blockedUserIds ?? [])];
+      const fromBlocks = Object.hasOwn(this.data.blocks, userId) ? this.data.blocks[userId] : undefined;
+      const fromUser = Object.hasOwn(this.data.users, userId) ? this.data.users[userId]?.blockedUserIds : undefined;
+      return [...(fromBlocks ?? fromUser ?? [])];
     }
     const res = await this.pool.query(
       'SELECT blocked_id FROM user_blocks WHERE blocker_id = $1 ORDER BY created_at DESC',
@@ -554,11 +601,30 @@ export class Database {
     return res.rows.map((r) => String(r.blocked_id));
   }
 
-  async getUserById(id: string): Promise<StoredUser | null> {
+  async isBlockedBetween(userA: string, userB: string): Promise<boolean> {
+    if (userA === userB) return false;
     if (!this.pool) {
-      const u = this.data.users[id];
-      if (!u) return null;
-      return { ...u, blockedUserIds: await this.getBlockedIds(id) };
+      const aBlocks = Object.hasOwn(this.data.blocks, userA) ? this.data.blocks[userA]! : [];
+      const bBlocks = Object.hasOwn(this.data.blocks, userB) ? this.data.blocks[userB]! : [];
+      return aBlocks.includes(userB) || bBlocks.includes(userA);
+    }
+    const res = await this.pool.query(
+      `SELECT 1 FROM user_blocks
+       WHERE (blocker_id = $1 AND blocked_id = $2)
+          OR (blocker_id = $2 AND blocked_id = $1)
+       LIMIT 1`,
+      [userA, userB],
+    );
+    return (res.rowCount ?? 0) > 0;
+  }
+
+  async getUserById(id: string): Promise<StoredUser | null> {
+    if (!id) return null;
+    if (!this.pool) {
+      if (!Object.hasOwn(this.data.users, id)) return null;
+      const u = this.data.users[id]!;
+      const blocked = Object.hasOwn(this.data.blocks, id) ? this.data.blocks[id]! : u.blockedUserIds;
+      return { ...u, blockedUserIds: [...blocked] };
     }
     const res = await this.pool.query('SELECT * FROM users WHERE id = $1 LIMIT 1', [id]);
     if (res.rowCount === 0) return null;
@@ -572,8 +638,10 @@ export class Database {
     if (!this.pool) {
       const result: StoredUser[] = [];
       for (const id of uniqueIds) {
-        const u = this.data.users[id];
-        if (u) result.push({ ...u, blockedUserIds: await this.getBlockedIds(id) });
+        if (!Object.hasOwn(this.data.users, id)) continue;
+        const u = this.data.users[id]!;
+        const blocked = Object.hasOwn(this.data.blocks, id) ? this.data.blocks[id]! : u.blockedUserIds;
+        result.push({ ...u, blockedUserIds: [...blocked] });
       }
       return result;
     }
@@ -583,8 +651,9 @@ export class Database {
 
   async getUserByEmail(email: string): Promise<StoredUser | null> {
     const clean = email.trim().toLowerCase();
+    if (!clean) return null;
     if (!this.pool) {
-      const id = this.data.emailIndex[clean];
+      const id = Object.hasOwn(this.data.emailIndex, clean) ? this.data.emailIndex[clean] : undefined;
       return id ? this.getUserById(id) : null;
     }
     const res = await this.pool.query('SELECT * FROM users WHERE LOWER(email) = $1 LIMIT 1', [clean]);
@@ -598,7 +667,7 @@ export class Database {
     const clean = sanitizeUsernameInput(username);
     if (!clean) return null;
     if (!this.pool) {
-      const id = this.data.usernameIndex[clean];
+      const id = Object.hasOwn(this.data.usernameIndex, clean) ? this.data.usernameIndex[clean] : undefined;
       return id ? this.getUserById(id) : null;
     }
     const res = await this.pool.query('SELECT * FROM users WHERE LOWER(username) = $1 LIMIT 1', [
@@ -613,7 +682,6 @@ export class Database {
   async getUserByIdentifier(identifier: string): Promise<StoredUser | null> {
     const trimmed = identifier.trim();
     if (!trimmed) return null;
-    // If '@' appears after position 0, treat as email first (e.g. user@example.com)
     if (trimmed.indexOf('@') > 0) {
       const byEmail = await this.getUserByEmail(trimmed);
       if (byEmail) return byEmail;
@@ -653,10 +721,10 @@ export class Database {
     await this.pool.query(
       `INSERT INTO users (
         id, type, role, username, display_name, avatar, email, password_hash, google_id,
-        chips, level, xp, stats, last_daily_bonus_at, last_refill_at, bankruptcy_claim_amount, created_at, last_login_at
+        chips, level, xp, stats, last_daily_bonus_at, last_refill_at, last_bankruptcy_claim_at, bankruptcy_claim_amount, created_at, last_login_at
       ) VALUES (
         $1, $2, $3, $4, $5, $6, $7, $8, $9,
-        $10, $11, $12, $13::jsonb, $14, $15, $16, $17, $18
+        $10, $11, $12, $13::jsonb, $14, $15, $16, $17, $18, $19
       )
       ON CONFLICT (id) DO UPDATE SET
         type = EXCLUDED.type,
@@ -673,6 +741,7 @@ export class Database {
         stats = EXCLUDED.stats,
         last_daily_bonus_at = EXCLUDED.last_daily_bonus_at,
         last_refill_at = EXCLUDED.last_refill_at,
+        last_bankruptcy_claim_at = EXCLUDED.last_bankruptcy_claim_at,
         bankruptcy_claim_amount = EXCLUDED.bankruptcy_claim_amount,
         last_login_at = EXCLUDED.last_login_at`,
       [
@@ -691,12 +760,26 @@ export class Database {
         JSON.stringify(normalized.stats),
         normalized.lastDailyBonusAt ?? null,
         normalized.lastRefillAt ?? null,
+        normalized.lastBankruptcyClaimAt ?? null,
         normalized.bankruptcyClaimAmount ?? 0,
         normalized.createdAt,
         normalized.lastLoginAt,
       ],
     );
     return normalized;
+  }
+
+  async touchLastLogin(userId: string): Promise<void> {
+    const now = new Date().toISOString();
+    if (!this.pool) {
+      await this.withUserLock(userId, async () => {
+        if (!Object.hasOwn(this.data.users, userId)) return;
+        this.data.users[userId]!.lastLoginAt = now;
+        this.saveJson();
+      });
+      return;
+    }
+    await this.pool.query('UPDATE users SET last_login_at = $2 WHERE id = $1', [userId, now]);
   }
 
   async logTransaction(tx: Omit<WalletTransaction, 'id' | 'createdAt'>): Promise<WalletTransaction> {
@@ -756,19 +839,183 @@ export class Database {
     }));
   }
 
+  private async withLockedUserMutation<T>(
+    userId: string,
+    mutate: (
+      user: StoredUser,
+      helpers: {
+        writeTx: (tx: Omit<WalletTransaction, 'id' | 'createdAt'>) => Promise<WalletTransaction>;
+        writeMatch: (m: Omit<StoredMatchRecord, 'id' | 'playedAt'>) => Promise<void>;
+      },
+    ) => Promise<{ commit: boolean; result: T }>,
+  ): Promise<T | null> {
+    if (!this.pool) {
+      return this.withUserLock(userId, async () => {
+        if (!Object.hasOwn(this.data.users, userId)) return null;
+        const current = this.data.users[userId]!;
+        const blocked = Object.hasOwn(this.data.blocks, userId)
+          ? this.data.blocks[userId]!
+          : current.blockedUserIds;
+        const user: StoredUser = {
+          ...current,
+          blockedUserIds: [...blocked],
+          stats: {
+            capsa: { ...current.stats.capsa },
+            holdem: current.stats.holdem ? { ...current.stats.holdem } : undefined,
+          },
+        };
+        const pendingTx: WalletTransaction[] = [];
+        const pendingMatch: StoredMatchRecord[] = [];
+        const helpers = {
+          writeTx: async (tx: Omit<WalletTransaction, 'id' | 'createdAt'>) => {
+            const full: WalletTransaction = {
+              id: `tx_${crypto.randomUUID()}`,
+              ...tx,
+              createdAt: new Date().toISOString(),
+            };
+            pendingTx.push(full);
+            return full;
+          },
+          writeMatch: async (m: Omit<StoredMatchRecord, 'id' | 'playedAt'>) => {
+            pendingMatch.push({
+              id: `mr_${crypto.randomUUID()}`,
+              ...m,
+              playedAt: new Date().toISOString(),
+            });
+          },
+        };
+        const outcome = await mutate(user, helpers);
+        if (outcome.commit) {
+          this.data.users[userId] = normalizeUser(user);
+          for (const tx of pendingTx) {
+            this.data.transactions.unshift(tx);
+          }
+          if (this.data.transactions.length > 2000) {
+            this.data.transactions = this.data.transactions.slice(0, 2000);
+          }
+          for (const m of pendingMatch) {
+            this.data.matchRecords.unshift(m);
+          }
+          if (this.data.matchRecords.length > 5000) {
+            this.data.matchRecords = this.data.matchRecords.slice(0, 5000);
+          }
+          this.saveJson();
+        }
+        return outcome.result;
+      });
+    }
+
+    const client = await this.pool.connect();
+    try {
+      await client.query('BEGIN');
+      const res = await client.query('SELECT * FROM users WHERE id = $1 FOR UPDATE', [userId]);
+      if (res.rowCount === 0) {
+        await client.query('ROLLBACK');
+        return null;
+      }
+      const blockedRes = await client.query(
+        'SELECT blocked_id FROM user_blocks WHERE blocker_id = $1 ORDER BY created_at DESC',
+        [userId],
+      );
+      const blocked = blockedRes.rows.map((r) => String(r.blocked_id));
+      const user = this.mapPgUserRow(res.rows[0] as Record<string, unknown>, blocked);
+      const helpers = {
+        writeTx: async (tx: Omit<WalletTransaction, 'id' | 'createdAt'>) => {
+          const full: WalletTransaction = {
+            id: `tx_${crypto.randomUUID()}`,
+            ...tx,
+            createdAt: new Date().toISOString(),
+          };
+          await client.query(
+            `INSERT INTO wallet_transactions (id, user_id, delta, balance_after, reason, note, ref_id, created_at)
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8)`,
+            [
+              full.id,
+              full.userId,
+              full.delta,
+              full.balanceAfter,
+              full.reason,
+              full.note ?? null,
+              full.refId ?? null,
+              full.createdAt,
+            ],
+          );
+          return full;
+        },
+        writeMatch: async (m: Omit<StoredMatchRecord, 'id' | 'playedAt'>) => {
+          const full: StoredMatchRecord = {
+            id: `mr_${crypto.randomUUID()}`,
+            ...m,
+            playedAt: new Date().toISOString(),
+          };
+          await client.query(
+            `INSERT INTO match_records (id, user_id, game_type, is_multiplayer, won, chip_delta, played_at)
+             VALUES ($1, $2, $3, $4, $5, $6, $7)`,
+            [
+              full.id,
+              full.userId,
+              full.gameType,
+              full.isMultiplayer,
+              full.won,
+              full.chipDelta,
+              full.playedAt,
+            ],
+          );
+        },
+      };
+      const outcome = await mutate(user, helpers);
+      if (outcome.commit) {
+        const normalized = normalizeUser(user);
+        await client.query(
+          `UPDATE users
+           SET chips = $2,
+               level = $3,
+               xp = $4,
+               stats = $5::jsonb,
+               last_daily_bonus_at = $6,
+               last_refill_at = $7,
+               last_bankruptcy_claim_at = $8,
+               bankruptcy_claim_amount = $9
+           WHERE id = $1`,
+          [
+            normalized.id,
+            normalized.chips,
+            normalized.level,
+            normalized.xp,
+            JSON.stringify(normalized.stats),
+            normalized.lastDailyBonusAt ?? null,
+            normalized.lastRefillAt ?? null,
+            normalized.lastBankruptcyClaimAt ?? null,
+            normalized.bankruptcyClaimAmount ?? 0,
+          ],
+        );
+        await client.query('COMMIT');
+      } else {
+        await client.query('ROLLBACK');
+      }
+      return outcome.result;
+    } catch (err) {
+      await client.query('ROLLBACK').catch(() => {});
+      throw err;
+    } finally {
+      client.release();
+    }
+  }
+
   async updateProfile(
     userId: string,
     input: { displayName?: string; username?: string; avatar?: string },
   ): Promise<{ ok: true; user: StoredUser } | { ok: false; error: string }> {
-    const user = await this.getUserById(userId);
-    if (!user) return { ok: false, error: 'Pengguna tidak ditemukan.' };
+    let nextDisplayName: string | undefined;
+    let nextUsername: string | undefined;
+    let nextAvatar: string | undefined;
 
     if (typeof input.displayName === 'string') {
       const cleanName = input.displayName.trim();
       if (cleanName.length < 2 || cleanName.length > 24) {
         return { ok: false, error: 'Nama tampilan harus 2 sampai 24 karakter.' };
       }
-      user.displayName = cleanName;
+      nextDisplayName = cleanName;
     }
 
     if (typeof input.username === 'string') {
@@ -776,14 +1023,10 @@ export class Database {
       if (!isValidUsername(cleanUsername)) {
         return {
           ok: false,
-          error: 'Username harus 3–20 karakter (huruf kecil, angka, atau underscore _).',
+          error: 'Username harus 3 sampai 20 karakter (huruf kecil, angka, atau underscore _).',
         };
       }
-      const existing = await this.getUserByUsername(cleanUsername);
-      if (existing && existing.id !== userId) {
-        return { ok: false, error: `Username @${cleanUsername} sudah dipakai pemain lain.` };
-      }
-      user.username = cleanUsername;
+      nextUsername = cleanUsername;
     }
 
     if (typeof input.avatar === 'string') {
@@ -791,11 +1034,68 @@ export class Database {
       if (cleanAvatar.length < 1 || cleanAvatar.length > 8) {
         return { ok: false, error: 'Avatar tidak valid.' };
       }
-      user.avatar = cleanAvatar;
+      nextAvatar = cleanAvatar;
     }
 
-    const saved = await this.saveUser(user);
-    return { ok: true, user: saved };
+    if (!this.pool) {
+      return this.withUserLock(userId, async () => {
+        if (!Object.hasOwn(this.data.users, userId)) {
+          return { ok: false, error: 'Pengguna tidak ditemukan.' };
+        }
+        const target = this.data.users[userId]!;
+        if (nextUsername && nextUsername !== target.username) {
+          const ownerId = Object.hasOwn(this.data.usernameIndex, nextUsername)
+            ? this.data.usernameIndex[nextUsername]
+            : undefined;
+          if (ownerId && ownerId !== userId) {
+            return { ok: false, error: `Username @${nextUsername} sudah dipakai pemain lain.` };
+          }
+          if (target.username && this.data.usernameIndex[target.username] === userId) {
+            delete this.data.usernameIndex[target.username];
+          }
+          target.username = nextUsername;
+          this.data.usernameIndex[nextUsername] = userId;
+        }
+        if (nextDisplayName !== undefined) target.displayName = nextDisplayName;
+        if (nextAvatar !== undefined) target.avatar = nextAvatar;
+        this.saveJson();
+        const blocked = Object.hasOwn(this.data.blocks, userId)
+          ? this.data.blocks[userId]!
+          : target.blockedUserIds;
+        return { ok: true, user: { ...target, blockedUserIds: [...blocked] } };
+      });
+    }
+
+    // Targeted column update never touches chips or bonus timestamps.
+    try {
+      const existing = await this.getUserById(userId);
+      if (!existing) return { ok: false, error: 'Pengguna tidak ditemukan.' };
+      const finalName = nextDisplayName ?? existing.displayName;
+      const finalUsername = nextUsername ?? existing.username;
+      const finalAvatar = nextAvatar ?? existing.avatar;
+      if (nextUsername && nextUsername !== existing.username) {
+        const conflict = await this.getUserByUsername(nextUsername);
+        if (conflict && conflict.id !== userId) {
+          return { ok: false, error: `Username @${nextUsername} sudah dipakai pemain lain.` };
+        }
+      }
+      const res = await this.pool.query(
+        `UPDATE users
+         SET display_name = $2, username = $3, avatar = $4
+         WHERE id = $1
+         RETURNING *`,
+        [userId, finalName, finalUsername || null, finalAvatar],
+      );
+      if (res.rowCount === 0) return { ok: false, error: 'Pengguna tidak ditemukan.' };
+      const blocked = await this.getBlockedIds(userId);
+      return { ok: true, user: this.mapPgUserRow(res.rows[0] as Record<string, unknown>, blocked) };
+    } catch (err) {
+      const pgErr = err as { code?: string };
+      if (pgErr?.code === '23505') {
+        return { ok: false, error: 'Username sudah dipakai pemain lain.' };
+      }
+      throw err;
+    }
   }
 
   async recordCapsaRound(
@@ -805,7 +1105,7 @@ export class Database {
       won: boolean;
       isInstantWin?: boolean;
       chipDelta: number;
-      newChips: number;
+      newChips?: number;
     },
   ): Promise<{
     user: StoredUser;
@@ -814,58 +1114,71 @@ export class Database {
     previousLevel: number;
     isBankrupt: boolean;
   } | null> {
-    const user = await this.getUserById(userId);
-    if (!user) return null;
+    const cleanDelta = Number.isFinite(opts.chipDelta) ? Math.trunc(opts.chipDelta) : 0;
+    return this.withLockedUserMutation(userId, async (user, { writeTx, writeMatch }) => {
+      const previousLevel = user.level;
+      const nextChips = clampChips(user.chips + cleanDelta);
+      const actualDelta = nextChips - user.chips;
+      user.chips = nextChips;
 
-    const previousLevel = user.level;
-    user.chips = Math.max(0, Math.floor(opts.newChips));
-    const isBankrupt = !opts.won && user.chips === 0;
-    if (isBankrupt) {
-      user.bankruptcyClaimAmount = BANKRUPTCY_CLAIM_AMOUNT;
-    }
-    if (opts.isMultiplayer) {
-      user.stats.capsa.multiplayerPlayed += 1;
-      if (opts.won) user.stats.capsa.multiplayerWon += 1;
-    } else {
-      user.stats.capsa.botPlayed += 1;
-      if (opts.won) user.stats.capsa.botWon += 1;
-    }
-    if (opts.chipDelta > user.stats.capsa.biggestWin) {
-      user.stats.capsa.biggestWin = opts.chipDelta;
-    }
+      const isBankrupt = !opts.won && user.chips === 0;
+      if (isBankrupt) {
+        const lastClaim = user.lastBankruptcyClaimAt
+          ? new Date(user.lastBankruptcyClaimAt).getTime()
+          : 0;
+        const cooldownElapsed = !lastClaim || Date.now() - lastClaim >= BANKRUPTCY_RELIEF_COOLDOWN_MS;
+        if (cooldownElapsed) {
+          user.bankruptcyClaimAmount = BANKRUPTCY_CLAIM_AMOUNT;
+        }
+      }
 
-    const xpEarned = calculateCapsaRoundXp({
-      isMultiplayer: opts.isMultiplayer,
-      won: opts.won,
-      isInstantWin: opts.isInstantWin,
-    });
-    user.xp = Math.max(0, user.xp + xpEarned);
-    user.level = Math.max(user.level, getLevelProgress(user.xp).level);
+      if (opts.isMultiplayer) {
+        user.stats.capsa.multiplayerPlayed += 1;
+        if (opts.won) user.stats.capsa.multiplayerWon += 1;
+      } else {
+        user.stats.capsa.botPlayed += 1;
+        if (opts.won) user.stats.capsa.botWon += 1;
+      }
+      if (actualDelta > user.stats.capsa.biggestWin) {
+        user.stats.capsa.biggestWin = actualDelta;
+      }
 
-    const saved = await this.saveUser(user);
-    await this.logMatchRecord({
-      userId: saved.id,
-      gameType: 'capsa',
-      isMultiplayer: opts.isMultiplayer,
-      won: opts.won,
-      chipDelta: Math.floor(opts.chipDelta),
-    });
-    if (opts.chipDelta !== 0) {
-      await this.logTransaction({
-        userId: saved.id,
-        delta: Math.floor(opts.chipDelta),
-        balanceAfter: saved.chips,
-        reason: opts.chipDelta > 0 ? 'round_win' : 'round_loss',
-        note: opts.isMultiplayer ? 'Capsa Banting Multiplayer' : 'Capsa Banting vs Bot',
+      const xpEarned = calculateCapsaRoundXp({
+        isMultiplayer: opts.isMultiplayer,
+        won: opts.won,
+        isInstantWin: opts.isInstantWin,
       });
-    }
-    return {
-      user: saved,
-      xpEarned,
-      leveledUp: saved.level > previousLevel,
-      previousLevel,
-      isBankrupt,
-    };
+      user.xp = Math.max(0, user.xp + xpEarned);
+      user.level = Math.max(user.level, getLevelProgress(user.xp).level);
+
+      await writeMatch({
+        userId: user.id,
+        gameType: 'capsa',
+        isMultiplayer: opts.isMultiplayer,
+        won: opts.won,
+        chipDelta: actualDelta,
+      });
+      if (actualDelta !== 0) {
+        await writeTx({
+          userId: user.id,
+          delta: actualDelta,
+          balanceAfter: user.chips,
+          reason: actualDelta > 0 ? 'round_win' : 'round_loss',
+          note: opts.isMultiplayer ? 'Capsa Banting Multiplayer' : 'Capsa Banting vs Bot',
+        });
+      }
+
+      return {
+        commit: true,
+        result: {
+          user: normalizeUser(user),
+          xpEarned,
+          leveledUp: user.level > previousLevel,
+          previousLevel,
+          isBankrupt,
+        },
+      };
+    });
   }
 
   async recordHoldemHand(
@@ -877,64 +1190,69 @@ export class Database {
       chipDelta: number;
     },
   ): Promise<{ user: StoredUser; xpEarned: number; leveledUp: boolean; previousLevel: number } | null> {
-    const user = await this.getUserById(userId);
-    if (!user) return null;
+    const cleanDelta = Number.isFinite(opts.chipDelta) ? Math.trunc(opts.chipDelta) : 0;
+    return this.withLockedUserMutation(userId, async (user, { writeTx, writeMatch }) => {
+      const previousLevel = user.level;
+      const nextChips = clampChips(user.chips + cleanDelta);
+      const actualDelta = nextChips - user.chips;
+      user.chips = nextChips;
 
-    const previousLevel = user.level;
-    const cleanDelta = Math.trunc(opts.chipDelta);
-    user.chips = Math.max(0, user.chips + cleanDelta);
-    if (!user.stats.holdem) {
-      user.stats.holdem = {
-        multiplayerPlayed: 0,
-        multiplayerWon: 0,
-        botPlayed: 0,
-        botWon: 0,
-        biggestWin: 0,
-      };
-    }
+      if (!user.stats.holdem) {
+        user.stats.holdem = {
+          multiplayerPlayed: 0,
+          multiplayerWon: 0,
+          botPlayed: 0,
+          botWon: 0,
+          biggestWin: 0,
+        };
+      }
 
-    if (opts.isMultiplayer) {
-      user.stats.holdem.multiplayerPlayed += 1;
-      if (opts.won) user.stats.holdem.multiplayerWon += 1;
-    } else {
-      user.stats.holdem.botPlayed += 1;
-      if (opts.won) user.stats.holdem.botWon += 1;
-    }
-    if (cleanDelta > user.stats.holdem.biggestWin) {
-      user.stats.holdem.biggestWin = cleanDelta;
-    }
+      if (opts.isMultiplayer) {
+        user.stats.holdem.multiplayerPlayed += 1;
+        if (opts.won) user.stats.holdem.multiplayerWon += 1;
+      } else {
+        user.stats.holdem.botPlayed += 1;
+        if (opts.won) user.stats.holdem.botWon += 1;
+      }
+      if (actualDelta > user.stats.holdem.biggestWin) {
+        user.stats.holdem.biggestWin = actualDelta;
+      }
 
-    const xpEarned = calculateHoldemHandXp({
-      isMultiplayer: opts.isMultiplayer,
-      won: opts.won,
-      reachedShowdown: opts.reachedShowdown,
-    });
-    user.xp = Math.max(0, user.xp + xpEarned);
-    user.level = Math.max(user.level, getLevelProgress(user.xp).level);
-
-    const saved = await this.saveUser(user);
-    await this.logMatchRecord({
-      userId: saved.id,
-      gameType: 'holdem',
-      isMultiplayer: opts.isMultiplayer,
-      won: opts.won,
-      chipDelta: cleanDelta,
-    });
-    if (cleanDelta !== 0) {
-      await this.logTransaction({
-        userId: saved.id,
-        delta: cleanDelta,
-        balanceAfter: saved.chips,
-        reason: cleanDelta > 0 ? 'round_win' : 'round_loss',
-        note: opts.isMultiplayer ? "Texas Hold'em Multiplayer" : "Texas Hold'em vs Bot",
+      const xpEarned = calculateHoldemHandXp({
+        isMultiplayer: opts.isMultiplayer,
+        won: opts.won,
+        reachedShowdown: opts.reachedShowdown,
       });
-    }
-    return {
-      user: saved,
-      xpEarned,
-      leveledUp: saved.level > previousLevel,
-      previousLevel,
-    };
+      user.xp = Math.max(0, user.xp + xpEarned);
+      user.level = Math.max(user.level, getLevelProgress(user.xp).level);
+
+      await writeMatch({
+        userId: user.id,
+        gameType: 'holdem',
+        isMultiplayer: opts.isMultiplayer,
+        won: opts.won,
+        chipDelta: actualDelta,
+      });
+      if (actualDelta !== 0) {
+        await writeTx({
+          userId: user.id,
+          delta: actualDelta,
+          balanceAfter: user.chips,
+          reason: actualDelta > 0 ? 'round_win' : 'round_loss',
+          note: opts.isMultiplayer ? "Texas Hold'em Multiplayer" : "Texas Hold'em vs Bot",
+        });
+      }
+
+      return {
+        commit: true,
+        result: {
+          user: normalizeUser(user),
+          xpEarned,
+          leveledUp: user.level > previousLevel,
+          previousLevel,
+        },
+      };
+    });
   }
 
   async claimDailyBonus(
@@ -942,100 +1260,160 @@ export class Database {
   ): Promise<
     { ok: true; user: StoredUser; added: number; xpEarned: number; leveledUp: boolean } | { ok: false; error: string }
   > {
-    const user = await this.getUserById(userId);
-    if (!user) return { ok: false, error: 'User not found.' };
-
-    const now = Date.now();
-    if (user.lastDailyBonusAt) {
-      const elapsed = now - new Date(user.lastDailyBonusAt).getTime();
-      if (elapsed < 24 * 60 * 60 * 1000) {
-        const hoursLeft = Math.ceil((24 * 60 * 60 * 1000 - elapsed) / (60 * 60 * 1000));
-        return { ok: false, error: `Daily bonus already claimed. Try again in ${hoursLeft}h.` };
+    const out = await this.withLockedUserMutation<
+      { ok: true; user: StoredUser; added: number; xpEarned: number; leveledUp: boolean } | { ok: false; error: string }
+    >(userId, async (user, { writeTx }) => {
+      const now = Date.now();
+      if (user.lastDailyBonusAt) {
+        const elapsed = now - new Date(user.lastDailyBonusAt).getTime();
+        if (elapsed < 24 * 60 * 60 * 1000) {
+          const hoursLeft = Math.ceil((24 * 60 * 60 * 1000 - elapsed) / (60 * 60 * 1000));
+          return {
+            commit: false,
+            result: { ok: false, error: `Daily bonus already claimed. Try again in ${hoursLeft}h.` },
+          };
+        }
       }
-    }
 
-    const previousLevel = user.level;
-    user.chips += DAILY_BONUS_CHIPS;
-    user.xp = Math.max(0, user.xp + DAILY_BONUS_XP);
-    user.level = Math.max(user.level, getLevelProgress(user.xp).level);
-    user.lastDailyBonusAt = new Date(now).toISOString();
-    const saved = await this.saveUser(user);
-    await this.logTransaction({
-      userId: saved.id,
-      delta: DAILY_BONUS_CHIPS,
-      balanceAfter: saved.chips,
-      reason: 'daily_bonus',
-      note: 'Free Daily Bonus',
+      const previousLevel = user.level;
+      user.chips = clampChips(user.chips + DAILY_BONUS_CHIPS);
+      if (user.chips >= REFILL_THRESHOLD) {
+        user.bankruptcyClaimAmount = 0;
+      }
+      user.xp = Math.max(0, user.xp + DAILY_BONUS_XP);
+      user.level = Math.max(user.level, getLevelProgress(user.xp).level);
+      user.lastDailyBonusAt = new Date(now).toISOString();
+
+      await writeTx({
+        userId: user.id,
+        delta: DAILY_BONUS_CHIPS,
+        balanceAfter: user.chips,
+        reason: 'daily_bonus',
+        note: 'Free Daily Bonus',
+      });
+
+      return {
+        commit: true,
+        result: {
+          ok: true,
+          user: normalizeUser(user),
+          added: DAILY_BONUS_CHIPS,
+          xpEarned: DAILY_BONUS_XP,
+          leveledUp: user.level > previousLevel,
+        },
+      };
     });
-    return {
-      ok: true,
-      user: saved,
-      added: DAILY_BONUS_CHIPS,
-      xpEarned: DAILY_BONUS_XP,
-      leveledUp: saved.level > previousLevel,
-    };
+    return out ?? { ok: false, error: 'User not found.' };
   }
 
   async claimBankruptcyRefill(
     userId: string,
   ): Promise<{ ok: true; user: StoredUser; added: number } | { ok: false; error: string }> {
-    const user = await this.getUserById(userId);
-    if (!user) return { ok: false, error: 'Pengguna tidak ditemukan.' };
-
-    if (user.chips >= REFILL_THRESHOLD) {
-      return {
-        ok: false,
-        error: `Isi ulang gratis hanya tersedia jika chip di bawah ${REFILL_THRESHOLD.toLocaleString()}.`,
-      };
-    }
-
-    const now = Date.now();
-    if (user.lastRefillAt) {
-      const elapsed = now - new Date(user.lastRefillAt).getTime();
-      if (elapsed < REFILL_COOLDOWN_MS) {
-        const minsLeft = Math.ceil((REFILL_COOLDOWN_MS - elapsed) / 60_000);
-        return { ok: false, error: `Tunggu ${minsLeft} menit lagi untuk isi ulang gratis.` };
+    const out = await this.withLockedUserMutation<
+      { ok: true; user: StoredUser; added: number } | { ok: false; error: string }
+    >(userId, async (user, { writeTx }) => {
+      if (user.chips >= REFILL_THRESHOLD) {
+        return {
+          commit: false,
+          result: {
+            ok: false,
+            error: `Isi ulang gratis hanya tersedia jika chip di bawah ${REFILL_THRESHOLD.toLocaleString()}.`,
+          },
+        };
       }
-    }
 
-    user.chips += REFILL_AMOUNT;
-    user.lastRefillAt = new Date(now).toISOString();
-    const saved = await this.saveUser(user);
-    await this.logTransaction({
-      userId: saved.id,
-      delta: REFILL_AMOUNT,
-      balanceAfter: saved.chips,
-      reason: 'refill',
-      note: 'Isi Ulang Gratis',
+      const now = Date.now();
+      if (user.lastRefillAt) {
+        const elapsed = now - new Date(user.lastRefillAt).getTime();
+        if (elapsed < REFILL_COOLDOWN_MS) {
+          const minsLeft = Math.ceil((REFILL_COOLDOWN_MS - elapsed) / 60_000);
+          return {
+            commit: false,
+            result: { ok: false, error: `Tunggu ${minsLeft} menit lagi untuk isi ulang gratis.` },
+          };
+        }
+      }
+
+      user.chips = clampChips(user.chips + REFILL_AMOUNT);
+      user.bankruptcyClaimAmount = 0;
+      user.lastRefillAt = new Date(now).toISOString();
+
+      await writeTx({
+        userId: user.id,
+        delta: REFILL_AMOUNT,
+        balanceAfter: user.chips,
+        reason: 'refill',
+        note: 'Isi Ulang Gratis',
+      });
+
+      return {
+        commit: true,
+        result: { ok: true, user: normalizeUser(user), added: REFILL_AMOUNT },
+      };
     });
-    return { ok: true, user: saved, added: REFILL_AMOUNT };
+    return out ?? { ok: false, error: 'Pengguna tidak ditemukan.' };
   }
 
   async claimBankruptcyRelief(
     userId: string,
   ): Promise<{ ok: true; user: StoredUser; added: number } | { ok: false; error: string }> {
-    const user = await this.getUserById(userId);
-    if (!user) return { ok: false, error: 'Pengguna tidak ditemukan.' };
+    const out = await this.withLockedUserMutation<
+      { ok: true; user: StoredUser; added: number } | { ok: false; error: string }
+    >(userId, async (user, { writeTx }) => {
+      const pendingAmount = Math.min(
+        BANKRUPTCY_CLAIM_AMOUNT,
+        Math.max(0, Math.floor(user.bankruptcyClaimAmount ?? 0)),
+      );
+      if (pendingAmount <= 0) {
+        return {
+          commit: false,
+          result: { ok: false, error: 'Tidak ada klaim chip bangkrut yang tersedia.' },
+        };
+      }
+      if (user.chips >= REFILL_THRESHOLD) {
+        user.bankruptcyClaimAmount = 0;
+        return {
+          commit: true,
+          result: {
+            ok: false,
+            error: `Klaim bangkrut hanya berlaku jika chip di bawah ${REFILL_THRESHOLD.toLocaleString()}.`,
+          },
+        };
+      }
 
-    const pendingAmount = Math.max(0, Math.floor(user.bankruptcyClaimAmount ?? 0));
-    if (pendingAmount <= 0) {
+      const now = Date.now();
+      if (user.lastBankruptcyClaimAt) {
+        const elapsed = now - new Date(user.lastBankruptcyClaimAt).getTime();
+        if (elapsed < BANKRUPTCY_RELIEF_COOLDOWN_MS) {
+          const hoursLeft = Math.ceil((BANKRUPTCY_RELIEF_COOLDOWN_MS - elapsed) / (60 * 60 * 1000));
+          return {
+            commit: false,
+            result: {
+              ok: false,
+              error: `Klaim bantuan bangkrut sudah dipakai. Coba lagi dalam ${hoursLeft} jam.`,
+            },
+          };
+        }
+      }
+
+      user.chips = clampChips(user.chips + pendingAmount);
+      user.bankruptcyClaimAmount = 0;
+      user.lastBankruptcyClaimAt = new Date(now).toISOString();
+
+      await writeTx({
+        userId: user.id,
+        delta: pendingAmount,
+        balanceAfter: user.chips,
+        reason: 'refill',
+        note: `Klaim Bangkrut (+${pendingAmount.toLocaleString()} Chip)`,
+      });
+
       return {
-        ok: false,
-        error: 'Tidak ada klaim chip bangkrut yang tersedia.',
+        commit: true,
+        result: { ok: true, user: normalizeUser(user), added: pendingAmount },
       };
-    }
-
-    user.chips += pendingAmount;
-    user.bankruptcyClaimAmount = 0;
-    const saved = await this.saveUser(user);
-    await this.logTransaction({
-      userId: saved.id,
-      delta: pendingAmount,
-      balanceAfter: saved.chips,
-      reason: 'refill',
-      note: `Klaim Bangkrut (+${pendingAmount.toLocaleString()} Chip)`,
     });
-    return { ok: true, user: saved, added: pendingAmount };
+    return out ?? { ok: false, error: 'Pengguna tidak ditemukan.' };
   }
 
   async injectChips(
@@ -1055,27 +1433,35 @@ export class Database {
       return { ok: false, error: 'Maksimal suntik/tarik chip adalah 1.000.000.000 per transaksi.' };
     }
 
-    const user = await this.getUserById(targetUserId);
-    if (!user) return { ok: false, error: 'Pengguna target tidak ditemukan.' };
+    const out = await this.withLockedUserMutation<
+      | { ok: true; user: StoredUser; delta: number; transaction: WalletTransaction }
+      | { ok: false; error: string }
+    >(targetUserId, async (user, { writeTx }) => {
+      const previousChips = user.chips;
+      const nextChips = clampChips(previousChips + cleanAmount);
+      const actualDelta = nextChips - previousChips;
+      user.chips = nextChips;
+      if (user.chips >= REFILL_THRESHOLD) {
+        user.bankruptcyClaimAmount = 0;
+      }
 
-    const previousChips = user.chips;
-    const nextChips = Math.max(0, previousChips + cleanAmount);
-    const actualDelta = nextChips - previousChips;
-    user.chips = nextChips;
-    const saved = await this.saveUser(user);
+      const tx = await writeTx({
+        userId: user.id,
+        delta: actualDelta,
+        balanceAfter: user.chips,
+        reason: 'admin_inject',
+        note:
+          note?.trim().slice(0, 120) ||
+          (actualDelta >= 0 ? 'Suntik chip dari Admin' : 'Penyesuaian chip dari Admin'),
+        refId: adminId,
+      });
 
-    const tx = await this.logTransaction({
-      userId: saved.id,
-      delta: actualDelta,
-      balanceAfter: saved.chips,
-      reason: 'admin_inject',
-      note:
-        note?.trim().slice(0, 120) ||
-        (actualDelta >= 0 ? 'Suntik chip dari Admin' : 'Penyesuaian chip dari Admin'),
-      refId: adminId,
+      return {
+        commit: true,
+        result: { ok: true, user: normalizeUser(user), delta: actualDelta, transaction: tx },
+      };
     });
-
-    return { ok: true, user: saved, delta: actualDelta, transaction: tx };
+    return out ?? { ok: false, error: 'Pengguna target tidak ditemukan.' };
   }
 
   async deleteUser(
@@ -1176,13 +1562,13 @@ export class Database {
     }
 
     if (q) {
-      const pattern = `%${q}%`;
+      const pattern = `%${escapeLikePattern(q)}%`;
       const res = await this.pool.query(
         `SELECT * FROM users
-         WHERE LOWER(COALESCE(username, '')) LIKE $1
-            OR LOWER(display_name) LIKE $1
-            OR LOWER(COALESCE(email, '')) LIKE $1
-            OR LOWER(id) LIKE $1
+         WHERE LOWER(COALESCE(username, '')) LIKE $1 ESCAPE '\\'
+            OR LOWER(display_name) LIKE $1 ESCAPE '\\'
+            OR LOWER(COALESCE(email, '')) LIKE $1 ESCAPE '\\'
+            OR LOWER(id) LIKE $1 ESCAPE '\\'
          ORDER BY last_login_at DESC
          LIMIT $2`,
         [pattern, safeLimit],
@@ -1262,9 +1648,10 @@ export class Database {
   ): Promise<PublicPlayerProfile | null> {
     const target = await this.getUserById(targetId);
     if (!target) return null;
-    const [friendshipStatus, blockedIds] = await Promise.all([
+    const [friendshipStatus, blockedIds, isBlockedAny] = await Promise.all([
       this.getFriendshipStatus(viewerId, target.id),
       this.getBlockedIds(viewerId),
+      this.isBlockedBetween(viewerId, target.id),
     ]);
     return {
       id: target.id,
@@ -1280,7 +1667,10 @@ export class Database {
       isOnline: onlineUserIds.has(target.id),
       friendshipStatus,
       isBlocked: blockedIds.includes(target.id),
-      currentRoom: getRoomPresence?.(target.id),
+      currentRoom:
+        friendshipStatus === 'friends' && !isBlockedAny
+          ? getRoomPresence?.(target.id)
+          : undefined,
     };
   }
 
@@ -1355,18 +1745,19 @@ export class Database {
       matches = res.rows.map((r) => this.mapPgUserRow(r as Record<string, unknown>));
     } else {
       const exact = q;
-      const prefix = `${q}%`;
-      const contains = `%${q}%`;
+      const escaped = escapeLikePattern(q);
+      const prefix = `${escaped}%`;
+      const contains = `%${escaped}%`;
       const res = onlineOtherIds
         ? await this.pool.query(
             `SELECT * FROM users
              WHERE id = ANY($1::text[])
-               AND (LOWER(COALESCE(username, '')) LIKE $4 OR LOWER(display_name) LIKE $4)
+               AND (LOWER(COALESCE(username, '')) LIKE $4 ESCAPE '\\' OR LOWER(display_name) LIKE $4 ESCAPE '\\')
              ORDER BY
                CASE
                  WHEN LOWER(COALESCE(username, '')) = $2 THEN 0
-                 WHEN LOWER(COALESCE(username, '')) LIKE $3 THEN 1
-                 WHEN LOWER(COALESCE(username, '')) LIKE $4 THEN 2
+                 WHEN LOWER(COALESCE(username, '')) LIKE $3 ESCAPE '\\' THEN 1
+                 WHEN LOWER(COALESCE(username, '')) LIKE $4 ESCAPE '\\' THEN 2
                  ELSE 3
                END,
                last_login_at DESC
@@ -1376,12 +1767,12 @@ export class Database {
         : await this.pool.query(
             `SELECT * FROM users
              WHERE id <> $1
-               AND (LOWER(COALESCE(username, '')) LIKE $4 OR LOWER(display_name) LIKE $4)
+               AND (LOWER(COALESCE(username, '')) LIKE $4 ESCAPE '\\' OR LOWER(display_name) LIKE $4 ESCAPE '\\')
              ORDER BY
                CASE
                  WHEN LOWER(COALESCE(username, '')) = $2 THEN 0
-                 WHEN LOWER(COALESCE(username, '')) LIKE $3 THEN 1
-                 WHEN LOWER(COALESCE(username, '')) LIKE $4 THEN 2
+                 WHEN LOWER(COALESCE(username, '')) LIKE $3 ESCAPE '\\' THEN 1
+                 WHEN LOWER(COALESCE(username, '')) LIKE $4 ESCAPE '\\' THEN 2
                  ELSE 3
                END,
                last_login_at DESC
@@ -1391,29 +1782,33 @@ export class Database {
       matches = res.rows.map((r) => this.mapPgUserRow(r as Record<string, unknown>));
     }
 
-    return matches.map((u) => ({
-      id: u.id,
-      username: u.username,
-      displayName: u.displayName,
-      avatar: u.avatar,
-      type: u.type,
-      role: u.role,
-      level: u.level,
-      xp: u.xp,
-      chips: u.chips,
-      stats: u.stats,
-      isOnline: onlineUserIds.has(u.id),
-      friendshipStatus: friendshipMap.get(u.id) ?? 'none',
-      isBlocked: blockedSet.has(u.id),
-      currentRoom: getRoomPresence?.(u.id),
-    }));
+    return matches.map((u) => {
+      const fStatus = friendshipMap.get(u.id) ?? 'none';
+      const isBlocked = blockedSet.has(u.id);
+      return {
+        id: u.id,
+        username: u.username,
+        displayName: u.displayName,
+        avatar: u.avatar,
+        type: u.type,
+        role: u.role,
+        level: u.level,
+        xp: u.xp,
+        chips: u.chips,
+        stats: u.stats,
+        isOnline: onlineUserIds.has(u.id),
+        friendshipStatus: fStatus,
+        isBlocked,
+        currentRoom: fStatus === 'friends' && !isBlocked ? getRoomPresence?.(u.id) : undefined,
+      };
+    });
   }
 
   async sendFriendRequest(
     requesterId: string,
     targetId: string,
   ): Promise<
-    | { ok: true; status: FriendshipStatus; target: StoredUser; autoAccepted: boolean }
+    | { ok: true; status: FriendshipStatus; target: StoredUser; autoAccepted: boolean; shouldNotify: boolean }
     | { ok: false; error: string }
   > {
     if (requesterId === targetId) {
@@ -1423,18 +1818,20 @@ export class Database {
     if (!target) {
       return { ok: false, error: 'Pemain tidak ditemukan.' };
     }
+    if (await this.isBlockedBetween(requesterId, targetId)) {
+      return { ok: false, error: 'Tidak dapat mengirim permintaan pertemanan ke pemain ini.' };
+    }
 
     const current = await this.getFriendshipStatus(requesterId, targetId);
     if (current === 'friends') {
-      return { ok: true, status: 'friends', target, autoAccepted: false };
+      return { ok: true, status: 'friends', target, autoAccepted: false, shouldNotify: false };
     }
     if (current === 'outgoing_pending') {
-      return { ok: true, status: 'outgoing_pending', target, autoAccepted: false };
+      return { ok: true, status: 'outgoing_pending', target, autoAccepted: false, shouldNotify: false };
     }
 
     const now = new Date().toISOString();
 
-    // Mutual request -> auto-accept!
     if (current === 'incoming_pending') {
       if (!this.pool) {
         const existing = this.data.friendships.find(
@@ -1452,7 +1849,7 @@ export class Database {
           [targetId, requesterId, now],
         );
       }
-      return { ok: true, status: 'friends', target, autoAccepted: true };
+      return { ok: true, status: 'friends', target, autoAccepted: true, shouldNotify: true };
     }
 
     if (!this.pool) {
@@ -1472,7 +1869,7 @@ export class Database {
         [requesterId, targetId, now],
       );
     }
-    return { ok: true, status: 'outgoing_pending', target, autoAccepted: false };
+    return { ok: true, status: 'outgoing_pending', target, autoAccepted: false, shouldNotify: true };
   }
 
   async respondFriendRequest(
@@ -1613,12 +2010,20 @@ export class Database {
 
   async blockUser(blockerId: string, targetId: string): Promise<string[]> {
     if (blockerId === targetId) return this.getBlockedIds(blockerId);
+    const target = await this.getUserById(targetId);
+    if (!target) return this.getBlockedIds(blockerId);
+
+    const existing = await this.getBlockedIds(blockerId);
+    if (existing.includes(targetId) || existing.length >= MAX_BLOCKS_PER_USER) {
+      return existing;
+    }
+
     if (!this.pool) {
-      const current = new Set(this.data.blocks[blockerId] ?? this.data.users[blockerId]?.blockedUserIds ?? []);
+      const current = new Set(existing);
       current.add(targetId);
       const next = [...current];
       this.data.blocks[blockerId] = next;
-      if (this.data.users[blockerId]) {
+      if (Object.hasOwn(this.data.users, blockerId)) {
         this.data.users[blockerId]!.blockedUserIds = next;
       }
       this.saveJson();
@@ -1791,10 +2196,6 @@ export class Database {
     );
   }
 
-  /**
-   * Leaderboard strictly includes multiplayer games only (excludes vs Bot).
-   * Supports Daily (last 24h), Weekly (last 7 days), and All-Time, filtered by game ('all' | 'capsa' | 'holdem').
-   */
   async getMultiplayerLeaderboard(
     limit = 20,
     period: LeaderboardPeriod = 'all',

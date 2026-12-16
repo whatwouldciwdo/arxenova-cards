@@ -1,3 +1,4 @@
+// coded by : arxenovasocial.com
 import { InstallPwaButton } from './InstallPwaButton';
 
 interface LandscapeGuardProps {
@@ -7,10 +8,6 @@ interface LandscapeGuardProps {
   onLeaveTable?: () => void;
 }
 
-/**
- * Full-screen blocker shown on mobile portrait orientation across the app,
- * styled with the unified sculpted slate-blue (or emerald) glass aesthetic.
- */
 export function LandscapeGuard({
   lang,
   tableTheme = 'slate',
@@ -29,7 +26,6 @@ export function LandscapeGuard({
       }`}
     >
       <div className="max-w-xs w-full glass-panel rounded-3xl p-6 space-y-5">
-        {/* Animated Rotating Phone SVG Icon inside Sculpted Orb */}
         <div className="flex justify-center py-1" aria-hidden="true">
           <div className="w-20 h-20 rounded-full sculpt-orb flex items-center justify-center">
             <svg

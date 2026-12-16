@@ -1,3 +1,4 @@
+// coded by : arxenovasocial.com
 export type Lang = 'id' | 'en';
 
 export const copy = {

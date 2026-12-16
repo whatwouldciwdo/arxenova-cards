@@ -1,3 +1,4 @@
+// coded by : arxenovasocial.com
 import { useCallback, useEffect, useState } from 'react';
 
 interface BeforeInstallPromptEvent extends Event {
@@ -15,7 +16,6 @@ declare global {
 
 export type PwaPlatform = 'ios' | 'android' | 'desktop';
 
-// Capture beforeinstallprompt early (including any event caught in index.html <head> before React loaded)
 let savedPrompt: BeforeInstallPromptEvent | null =
   typeof window !== 'undefined' ? (window.__arxenovaInstallPrompt ?? null) : null;
 let installedInSession =
@@ -85,8 +85,6 @@ function detectIosNonSafari(platform: PwaPlatform): boolean {
 
 function detectStandalone(): boolean {
   if (typeof window === 'undefined') return false;
-  // Programmatic DOM Fullscreen (e.g. from LandscapeGuard "Layar Penuh") also triggers
-  // (display-mode: fullscreen) in Chrome, so exclude it when document.fullscreenElement is active.
   const isDomFullscreen =
     typeof document !== 'undefined' && Boolean(document.fullscreenElement);
   const mediaStandalone =
@@ -155,7 +153,6 @@ export function usePwaInstall() {
     if (!promptEvent) return 'manual';
 
     try {
-      // Exit DOM Fullscreen first so Android Chrome's native install sheet is never suppressed
       if (typeof document !== 'undefined' && document.fullscreenElement && document.exitFullscreen) {
         await document.exitFullscreen().catch(() => {});
       }
@@ -178,7 +175,6 @@ export function usePwaInstall() {
     }
   }, []);
 
-  // Show install button on Android, iOS, Chromium desktop, or whenever native prompt is ready
   const shouldShowInstall =
     !isStandalone &&
     !isInstalled &&

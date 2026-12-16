@@ -1,3 +1,4 @@
+// coded by : arxenovasocial.com
 import { CardId } from './cards.js';
 
 export type CapsaComboType =
@@ -27,11 +28,8 @@ export const FIVE_CARD_TIER: Record<
 export interface CapsaCombo {
   type: CapsaComboType;
   cards: CardId[];
-  /** Primary rank value used for comparison */
   primaryRank: number;
-  /** Suit value used for tie-breaking when primaryRank is equal */
   primarySuit: number;
-  /** 0 for 1/2/3-card combos, 1..6 for 5-card combos */
   fiveCardTier: number;
 }
 
@@ -79,11 +77,8 @@ export type CapsaRoundMissionType =
 
 export interface CapsaRoundMission {
   type: CapsaRoundMissionType;
-  /** Combo type required during the round, or null for WIN_ROUND */
   requiredCombo: CapsaComboType | null;
-  /** Random multiplier rolled for this round (e.g. 2, 3, 4, 5) */
   multiplier: number;
-  /** Seat indices that have already played the required combo in this round */
   completedBySeats: number[];
 }
 
@@ -97,9 +92,7 @@ export interface CapsaConfig {
   baseStake: number;
   instantWinEnabled: boolean;
   jokerEnabled: boolean;
-  /** Probability (0..1) that a single rare Joker spawns in a round when jokerEnabled is true */
   jokerSpawnChance: number;
-  /** Enables a random per-round New Big2 mission multiplier (e.g. 4 of a Kind x4, Flush x3, Win x2) */
   roundMissionEnabled: boolean;
   prePlayShowTimeoutMs: number;
   turnTimeoutMs: number;
@@ -215,11 +208,8 @@ export interface CapsaEngineState {
   tablePlay: TablePlay | null;
   mustInclude3D: boolean;
   previousWinnerSeat: number | null;
-  /** Seat indices that have showable cards and have not yet decided Show vs Skip during PRE_PLAY_SHOW */
   pendingShowSeats: number[];
-  /** Active Show Off (x2) declarations for the current round */
   showOffs: ShowOffRecord[];
-  /** Random New Big2 bonus mission rolled at the start of the round */
   roundMission: CapsaRoundMission | null;
   playHistory: TablePlay[];
   actionLog: CapsaActionLogEntry[];
@@ -234,13 +224,9 @@ export interface CapsaClientState {
   seats: CapsaSeatPublic[];
   mySeatIndex: number | null;
   myHand: CardId[];
-  /** True if the viewer must decide Show Off vs Skip during PRE_PLAY_SHOW */
   myPendingShowDecision: boolean;
-  /** Showable special cards the viewer can declare right now during PRE_PLAY_SHOW */
   myShowableOptions: ShowableHandHighlight[];
-  /** All active Show Offs declared in this round (visible to all seats!) */
   showOffs: ShowOffRecord[];
-  /** Active random bonus mission for this round (visible top-left to all seats) */
   roundMission: CapsaRoundMission | null;
   currentTurnSeat: number;
   tableOwnerSeat: number | null;

@@ -1,3 +1,4 @@
+// coded by : arxenovasocial.com
 import { useEffect, useRef } from 'react';
 import { AuthScreen } from './components/AuthScreen';
 import { CapsaTable } from './components/CapsaTable';
@@ -36,7 +37,6 @@ export function App() {
     void hydrateAuth();
   }, [hydrateAuth]);
 
-  // Auto-join room when opened via shareable invite link (?join=CODE)
   useEffect(() => {
     if (!user || !socketConnected || !pendingJoinCode) return;
     if (attemptedJoinRef.current === pendingJoinCode) return;
@@ -68,7 +68,6 @@ export function App() {
       });
   }, [user, socketConnected, pendingJoinCode, clearPendingJoinCode, joinRoom, showToast, lang]);
 
-  // Unlock WebAudio on the very first user gesture so turn/bot sounds are never muted by autoplay policy
   useEffect(() => {
     const unlockOnce = () => {
       sound.unlock();
@@ -83,8 +82,6 @@ export function App() {
     };
   }, []);
 
-  // Global UI SFX handler: plays crisp menu_click on every menu button,
-  // distinct enter_game sound when entering a game table, and soft card_select on cards.
   useEffect(() => {
     const onDocumentClick = (e: MouseEvent) => {
       const target = e.target as HTMLElement | null;
@@ -105,7 +102,6 @@ export function App() {
     return () => document.removeEventListener('click', onDocumentClick, true);
   }, []);
 
-  // Enforce horizontal (landscape) experience on mobile portrait screens across Login, Lobby, and Table
   if (viewport.isPortraitBlocked) {
     return (
       <LandscapeGuard
@@ -146,7 +142,6 @@ export function App() {
         <LobbyScreen />
       )}
 
-      {/* Incoming Real-Time Table Invite Popup */}
       {incomingInvite && (
         <div
           key={incomingInvite.inviteId}
@@ -247,7 +242,6 @@ export function App() {
         </div>
       )}
 
-      {/* Sculpted Glass Notification Popup (Top-Right Corner, unified with Table UI) */}
       {toast && !incomingInvite && (
         <div
           key={toast}

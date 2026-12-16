@@ -1,3 +1,4 @@
+// coded by : arxenovasocial.com
 const PENDING_JOIN_KEY = 'arxenova_pending_join';
 
 export function sanitizeJoinToken(raw: string | null | undefined): string | null {

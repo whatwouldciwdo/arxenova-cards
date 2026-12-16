@@ -1,3 +1,4 @@
+// coded by : arxenovasocial.com
 import { FormEvent, useEffect, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { getLevelProgress, WalletTransaction } from '@arxenova/engine';
@@ -117,7 +118,6 @@ export function ProfileModal({ compact, onClose }: { compact: boolean; onClose: 
           compact ? 'h-[88dvh] p-3.5 space-y-2.5' : 'h-[min(580px,88dvh)] p-5 space-y-4'
         }`}
       >
-        {/* Header */}
         <div className="flex items-center justify-between gap-2 shrink-0">
           <div className="flex items-center gap-2.5 min-w-0">
             <span
@@ -158,7 +158,6 @@ export function ProfileModal({ compact, onClose }: { compact: boolean; onClose: 
           </button>
         </div>
 
-        {/* Sculpted Sliding Tabs */}
         <SlidingTabs<ProfileTab>
           value={tab}
           compact={compact}
@@ -178,7 +177,6 @@ export function ProfileModal({ compact, onClose }: { compact: boolean; onClose: 
           }}
         />
 
-        {/* Body */}
         <div className="flex-1 min-h-0 overflow-y-auto overflow-x-hidden no-scrollbar">
           <div
             key={tab}
@@ -193,9 +191,7 @@ export function ProfileModal({ compact, onClose }: { compact: boolean; onClose: 
           >
           {tab === 'stats' && (
             <div className={`grid ${compact ? 'grid-cols-2 gap-3' : 'grid-cols-1 sm:grid-cols-2 gap-4'}`}>
-              {/* Left: EXP Progress + Detailed Stats */}
               <div className="space-y-2">
-                {/* EXP & Level Bar Card */}
                 <div className="rounded-2xl bg-[#242e42]/80 border border-white/12 p-2.5 space-y-1.5">
                   <div className="flex items-center justify-between text-[11px]">
                     <span className="font-black text-white">
@@ -277,7 +273,6 @@ export function ProfileModal({ compact, onClose }: { compact: boolean; onClose: 
                 </div>
               </div>
 
-              {/* Right: Edit Name, Username & Avatar Picker */}
               <form onSubmit={handleSaveProfile} className="space-y-2">
                 <p className="text-[10px] font-extrabold uppercase tracking-wider text-[#a5d8ff]">
                   {lang === 'id' ? 'Ubah Nama, Username & Avatar' : 'Edit Profile & Avatar'}

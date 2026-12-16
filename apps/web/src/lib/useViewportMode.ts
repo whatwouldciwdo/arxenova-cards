@@ -1,11 +1,10 @@
+// coded by : arxenovasocial.com
 import { useCallback, useEffect, useState } from 'react';
 
 export interface ViewportMode {
   width: number;
   height: number;
-  /** Narrow/mobile screen held vertically -> block table gameplay until rotated horizontally */
   isPortraitBlocked: boolean;
-  /** Short landscape viewport (phones & small tablets in horizontal mode) */
   isCompactLandscape: boolean;
   isFullscreen: boolean;
   enterLandscapeFullscreen: () => Promise<void>;

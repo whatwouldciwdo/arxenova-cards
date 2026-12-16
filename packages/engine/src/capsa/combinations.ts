@@ -1,3 +1,4 @@
+// coded by : arxenovasocial.com
 import { Card, CardId, parseCard, sortCapsaCardsByRank } from '../types/cards.js';
 import {
   CapsaCombo,
@@ -6,21 +7,9 @@ import {
   ShowableHandHighlight,
 } from '../types/capsa.js';
 
-/**
- * Evaluates a set of cards into a valid Capsa Banting (New Big2) combination,
- * or returns null if the cards do not form a legal combination.
- *
- * Rules applied:
- * - Ranks: 3 (0) < 4 (1) < ... < A (11) < 2 (12)
- * - Suits: D (0) < C (1) < H (2) < S (3)
- * - Valid straights: 3-4-5-6-7 up to J-Q-K-A-2 (no A-2-3-4-5 or 2-3-4-5-6).
- * - Royal Flush: 10-J-Q-K-A and J-Q-K-A-2 of the same suit (highest 5-card tier).
- * - Joker: standalone ONLY (cannot be combined with any other card); beats ANY combo!
- */
 export function evaluateCombo(rawCards: readonly CardId[]): CapsaCombo | null {
   if (rawCards.length === 0) return null;
 
-  // Reject duplicate cards
   const unique = new Set(rawCards);
   if (unique.size !== rawCards.length) return null;
 
@@ -89,7 +78,6 @@ export function evaluateCombo(rawCards: readonly CardId[]): CapsaCombo | null {
 function evaluateFiveCardCombo(cards: Card[], sortedIds: CardId[]): CapsaCombo | null {
   const isFlush = cards.every((c) => c.suit === cards[0]!.suit);
 
-  // Straight check: consecutive ranks from 3 (0) up to 2 (12), including 10-J-Q-K-A and J-Q-K-A-2.
   // No wrap-around (A-2-3-4-5 and 2-3-4-5-6 are invalid because '2' is rankValue 12).
   let isStraight = true;
   for (let i = 1; i < 5; i++) {
@@ -102,7 +90,6 @@ function evaluateFiveCardCombo(cards: Card[], sortedIds: CardId[]): CapsaCombo |
   const highest = cards[4]!;
 
   if (isStraight && isFlush) {
-    // 10-J-Q-K-A (7..11) and J-Q-K-A-2 (8..12) of the same suit = Royal Flush (J-Q-K-A-2 beats 10-J-Q-K-A)
     if (cards[0]!.rankValue >= 7 && highest.rankValue >= 11) {
       return {
         type: 'ROYAL_FLUSH',
@@ -128,7 +115,6 @@ function evaluateFiveCardCombo(cards: Card[], sortedIds: CardId[]): CapsaCombo |
     else rankGroups.set(card.rankValue, [card]);
   }
 
-  // Four of a kind (4 + 1)
   for (const [rankValue, group] of rankGroups) {
     if (group.length === 4) {
       return {
@@ -141,7 +127,6 @@ function evaluateFiveCardCombo(cards: Card[], sortedIds: CardId[]): CapsaCombo |
     }
   }
 
-  // Full house (3 + 2)
   if (rankGroups.size === 2) {
     let tripleGroup: Card[] | undefined;
     let pairGroup: Card[] | undefined;
@@ -183,11 +168,6 @@ function evaluateFiveCardCombo(cards: Card[], sortedIds: CardId[]): CapsaCombo |
   return null;
 }
 
-/**
- * New Big2 "Bomb" rule:
- * Playing a Pair of 2s (Big 2 Pair) against a Four of a Kind or higher
- * (Four of a Kind, Straight Flush, Royal Flush) beats it AND wins the round immediately!
- */
 export function isBig2BombPlay(candidate: CapsaCombo, target: CapsaCombo): boolean {
   return (
     candidate.type === 'PAIR' &&
@@ -197,12 +177,6 @@ export function isBig2BombPlay(candidate: CapsaCombo, target: CapsaCombo): boole
   );
 }
 
-/**
- * Returns true if `candidate` legally beats `target`.
- * Special rules:
- * - Standalone JOKER beats ANY non-Joker combination.
- * - Big2 Bomb: Pair of 2s beats Four of a Kind and above (instant win!).
- */
 export function canBeatCombo(candidate: CapsaCombo, target: CapsaCombo): boolean {
   if (candidate.type === 'JOKER') {
     if (target.type === 'JOKER') {
@@ -243,9 +217,6 @@ export function canBeatCombo(candidate: CapsaCombo, target: CapsaCombo): boolean
   return candidate.primarySuit > target.primarySuit;
 }
 
-/**
- * Compares two combinations of the same card length.
- */
 export function compareCombos(a: CapsaCombo, b: CapsaCombo): number {
   if (a.fiveCardTier !== b.fiveCardTier) {
     return a.fiveCardTier - b.fiveCardTier;
@@ -256,9 +227,6 @@ export function compareCombos(a: CapsaCombo, b: CapsaCombo): number {
   return a.primarySuit - b.primarySuit;
 }
 
-/**
- * Detects instant-win hands (Dragon / 13 unique ranks, or Four 2s).
- */
 export function detectInstantWin(hand: readonly CardId[]): InstantWinType | null {
   if (hand.length !== 13) return null;
   const parsed = hand.map(parseCard);
@@ -279,20 +247,11 @@ export function detectInstantWin(hand: readonly CardId[]): InstantWinType | null
   return null;
 }
 
-/**
- * Detects special cards/combos in a player's hand that can be flashed via "Show Off":
- * - Joker (JR / JB)
- * - Royal Flush (10-J-Q-K-A or J-Q-K-A-2 same suit)
- * - Straight Flush (5 consecutive same suit)
- * - Four of a Kind (4 cards of the same rank)
- * - 2 Spade (2♠)
- */
 export function detectShowableHighlights(hand: readonly CardId[]): ShowableHandHighlight[] {
   const highlights: ShowableHandHighlight[] = [];
   const sorted = sortCapsaCardsByRank(hand);
   const parsed = sorted.map(parseCard);
 
-  // 1. Joker
   const jokers = parsed.filter((c) => c.isJoker).map((c) => c.id);
   if (jokers.length > 0) {
     highlights.push({
@@ -302,7 +261,6 @@ export function detectShowableHighlights(hand: readonly CardId[]): ShowableHandH
     });
   }
 
-  // 2. Royal Flush & Straight Flush (natural same-suit consecutive)
   const normals = parsed.filter((c) => !c.isJoker);
   const bySuit = new Map<number, Card[]>();
   for (const c of normals) {
@@ -369,7 +327,6 @@ export function detectShowableHighlights(hand: readonly CardId[]): ShowableHandH
     });
   }
 
-  // 3. Four of a Kind
   const byRank = new Map<number, Card[]>();
   for (const c of normals) {
     const arr = byRank.get(c.rankValue);
@@ -387,7 +344,6 @@ export function detectShowableHighlights(hand: readonly CardId[]): ShowableHandH
     }
   }
 
-  // 4. 2 Spade
   if (sorted.includes('2S')) {
     highlights.push({
       category: 'TWO_SPADE',

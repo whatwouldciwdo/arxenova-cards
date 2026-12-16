@@ -1,3 +1,4 @@
+// coded by : arxenovasocial.com
 import { FormEvent, useCallback, useEffect, useState } from 'react';
 import { createPortal } from 'react-dom';
 import type { FriendshipStatus, PublicPlayerProfile } from '@arxenova/engine';
@@ -48,7 +49,6 @@ export function FriendsModal({ compact, initialTab = 'search', onClose }: Friend
     void refreshFriends();
   }, [refreshFriends]);
 
-  // Debounced live search when on Search tab
   useEffect(() => {
     if (tab !== 'search') return;
     const timer = setTimeout(() => {
@@ -176,7 +176,6 @@ export function FriendsModal({ compact, initialTab = 'search', onClose }: Friend
             compact ? 'h-[88dvh] p-3.5 space-y-2' : 'h-[min(560px,88dvh)] p-5 space-y-3.5'
           }`}
         >
-          {/* Header */}
           <div className="flex items-center justify-between gap-2 shrink-0">
             <div>
               <h2
@@ -200,7 +199,6 @@ export function FriendsModal({ compact, initialTab = 'search', onClose }: Friend
             </button>
           </div>
 
-          {/* Sliding Segmented Tabs */}
           <SlidingTabs<SocialTab>
             value={tab}
             compact={compact}
@@ -220,7 +218,6 @@ export function FriendsModal({ compact, initialTab = 'search', onClose }: Friend
             }}
           />
 
-          {/* TAB 1: SEARCH BY USERNAME */}
           {tab === 'search' && (
             <div
               key="search"
@@ -382,7 +379,6 @@ export function FriendsModal({ compact, initialTab = 'search', onClose }: Friend
             </div>
           )}
 
-          {/* TAB 2: FRIENDS & REQUESTS */}
           {tab === 'friends' && (
             <div
               key="friends"
@@ -395,7 +391,6 @@ export function FriendsModal({ compact, initialTab = 'search', onClose }: Friend
                     : ''
               }`}
             >
-              {/* Incoming Requests */}
               {incoming.length > 0 && (
                 <div className="space-y-1.5">
                   <p className="text-[10px] font-extrabold uppercase tracking-wider text-[#ff87a6]">
@@ -459,7 +454,6 @@ export function FriendsModal({ compact, initialTab = 'search', onClose }: Friend
                 </div>
               )}
 
-              {/* Accepted Friends */}
               <div className="space-y-1.5">
                 <p className="text-[10px] font-extrabold uppercase tracking-wider text-[#a5d8ff]">
                   {lang === 'id'
@@ -586,7 +580,6 @@ export function FriendsModal({ compact, initialTab = 'search', onClose }: Friend
                 )}
               </div>
 
-              {/* Outgoing Pending */}
               {outgoing.length > 0 && (
                 <div className="space-y-1.5">
                   <p className="text-[10px] font-extrabold uppercase tracking-wider text-[#ffe6a3]">

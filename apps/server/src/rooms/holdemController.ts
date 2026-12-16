@@ -1,3 +1,4 @@
+// coded by : arxenovasocial.com
 import crypto from 'node:crypto';
 import type { Server, Socket } from 'socket.io';
 import {
@@ -31,6 +32,28 @@ type TypedSocket = Socket<ClientToServerEvents, ServerToClientEvents>;
 
 const QUICK_MATCH_BOT_FILL_MS = 15_000;
 const AUTO_NEXT_HAND_MS = 6_500;
+const INVITE_TTL_MS = 10 * 60 * 1000;
+
+const ALLOWED_HOLDEM_BLINDS = new Map<number, number>([
+  [100, 50],
+  [500, 250],
+  [1_000, 500],
+  [2_000, 1_000],
+  [5_000, 2_500],
+  [10_000, 5_000],
+  [50_000, 25_000],
+]);
+
+function resolveAllowedHoldemConfig(
+  requested?: { smallBlind?: number; bigBlind?: number; maxSeats?: number },
+): HoldemConfig | null {
+  const rawBb = requested?.bigBlind ?? DEFAULT_HOLDEM_CONFIG.bigBlind;
+  if (typeof rawBb !== 'number' || !Number.isSafeInteger(rawBb)) return null;
+  const expectedSb = ALLOWED_HOLDEM_BLINDS.get(rawBb);
+  if (!expectedSb) return null;
+  const maxSeats: 6 | 9 = requested?.maxSeats === 9 ? 9 : 6;
+  return createHoldemConfigForBlinds(expectedSb, rawBb, maxSeats);
+}
 
 const HOLDEM_BOT_PROFILES = [
   { name: 'Raka [BOT]', avatar: 'RK' },
@@ -48,6 +71,7 @@ export interface HoldemMember {
   username?: string;
   displayName: string;
   avatar: string;
+  originallyHuman: boolean;
   isBot: boolean;
   autopilot?: boolean;
   botDifficulty?: BotDifficulty;
@@ -67,8 +91,11 @@ export interface HoldemRoom {
   config: HoldemConfig;
   members: HoldemMember[];
   waitingQueue: HoldemMember[];
+  invitedUsers: Map<string, number>;
   engine: HoldemEngineState | null;
   processedActionIds: Set<string>;
+  settling: boolean;
+  dealingNext: boolean;
   countdownSeconds: number | null;
   countdownTimer?: ReturnType<typeof setInterval>;
   quickMatchTimer?: ReturnType<typeof setTimeout>;
@@ -89,6 +116,7 @@ export interface HoldemSharedContext {
   generateInviteCode: () => string;
   leaveAnyRoom: (socket: TypedSocket, userId: string) => void;
   getPlayerRoomPresence: (userId: string) => PlayerRoomPresence | undefined;
+  notifyWalletUpdated: (userId: string, chips: number, notice?: string) => void;
 }
 
 export class HoldemController {
@@ -142,7 +170,7 @@ export class HoldemController {
 
   getPlayerRoomPresence(userId: string): PlayerRoomPresence | undefined {
     const room = this.getUserRoom(userId);
-    if (!room) return undefined;
+    if (!room || room.mode !== 'public') return undefined;
     const isGameRunning =
       room.countdownSeconds !== null ||
       (room.engine !== null && room.engine.phase !== 'WAITING');
@@ -159,6 +187,27 @@ export class HoldemController {
       status: isGameRunning ? 'playing' : 'waiting',
       canJoin: room.waitingQueue.length < 6,
     };
+  }
+
+  syncWalletUpdate(userId: string, chips: number): void {
+    const room = this.getUserRoom(userId);
+    if (!room) return;
+    const member =
+      room.members.find((m) => m.playerId === userId) ??
+      room.waitingQueue.find((m) => m.playerId === userId);
+    if (!member) return;
+    if (!room.engine || room.engine.phase === 'WAITING' || room.engine.phase === 'SHOWDOWN') {
+      if (member.stack > chips) {
+        member.stack = Math.max(0, chips);
+        if (member.stack <= 0) member.isSittingOut = true;
+        const seat = room.engine?.seats.find((s) => s.playerId === userId);
+        if (seat) {
+          seat.stack = member.stack;
+          seat.isSittingOut = member.isSittingOut;
+        }
+        this.broadcastRoomState(room);
+      }
+    }
   }
 
   getChatSenderName(roomId: string, userId: string): string | null {
@@ -362,6 +411,7 @@ export class HoldemController {
       timestamp: Date.now(),
     };
 
+    room.invitedUsers.set(targetId, Date.now() + INVITE_TTL_MS);
     for (const sid of targetSockets) {
       this.ctx.io.to(sid).emit('room:invited', invitePayload);
     }
@@ -373,7 +423,6 @@ export class HoldemController {
     if (typeof requested === 'number' && Number.isFinite(requested) && requested > 0) {
       return Math.max(config.minBuyIn, Math.min(maxAllowed, Math.floor(requested)));
     }
-    // Default buy-in: 50 BB (or max affordable up to maxBuyIn)
     const preferred = Math.min(config.maxBuyIn, config.bigBlind * 50);
     return Math.max(config.minBuyIn, Math.min(maxAllowed, preferred));
   }
@@ -391,16 +440,17 @@ export class HoldemController {
     },
     ack: (res: { ok: true; roomId: string; inviteCode?: string } | { ok: false; error: string }) => void,
   ): Promise<void> {
-    const freshUser = (await this.ctx.db.getUserById(user.id)) ?? user;
-    const sb = payload.holdemConfig?.smallBlind ?? DEFAULT_HOLDEM_CONFIG.smallBlind;
-    const bb = payload.holdemConfig?.bigBlind ?? Math.max(sb * 2, DEFAULT_HOLDEM_CONFIG.bigBlind);
-    const maxSeats: 6 | 9 = payload.holdemConfig?.maxSeats === 9 ? 9 : 6;
-    const baseCfg = createHoldemConfigForBlinds(sb, bb, maxSeats);
-    const config: HoldemConfig = {
-      ...baseCfg,
-      ...payload.holdemConfig,
-      maxSeats,
-    };
+    const config = resolveAllowedHoldemConfig(payload.holdemConfig);
+    if (!config) {
+      ack({ ok: false, error: 'Invalid Poker blind tier.' });
+      return;
+    }
+
+    const freshUser = await this.ctx.db.getUserById(user.id);
+    if (!freshUser) {
+      ack({ ok: false, error: 'Account not found.' });
+      return;
+    }
 
     if (freshUser.chips < config.minBuyIn) {
       ack({
@@ -426,7 +476,7 @@ export class HoldemController {
           ? `Hold'em vs Bots (${formatBlind(config.smallBlind)}/${formatBlind(config.bigBlind)})`
           : payload.mode === 'private'
             ? `${freshUser.displayName}'s Poker Room`
-            : `Hold'em ${maxSeats}-Max (${formatBlind(config.smallBlind)}/${formatBlind(config.bigBlind)})`),
+            : `Hold'em ${config.maxSeats}-Max (${formatBlind(config.smallBlind)}/${formatBlind(config.bigBlind)})`),
       hostId: freshUser.id,
       config,
       members: [
@@ -435,6 +485,7 @@ export class HoldemController {
           username: freshUser.username,
           displayName: freshUser.displayName,
           avatar: freshUser.avatar,
+          originallyHuman: true,
           isBot: false,
           stack: buyIn,
           isSittingOut: false,
@@ -443,8 +494,11 @@ export class HoldemController {
         },
       ],
       waitingQueue: [],
+      invitedUsers: new Map(),
       engine: null,
       processedActionIds: new Set(),
+      settling: false,
+      dealingNext: false,
       countdownSeconds: null,
       turnDeadline: null,
       timeBankActiveForSeat: null,
@@ -476,23 +530,66 @@ export class HoldemController {
     roomId: string,
     requestedBuyIn: number | undefined,
     ack: (res: { ok: true; roomId: string } | { ok: false; error: string }) => void,
+    viaInviteCode = false,
   ): Promise<void> {
+    const initialRoom = this.rooms.get(roomId);
+    if (!initialRoom) {
+      ack({ ok: false, error: 'Room is closed.' });
+      return;
+    }
+
+    const existingInitial =
+      initialRoom.members.find((m) => m.playerId === user.id && (!m.isBot || m.autopilot)) ??
+      initialRoom.waitingQueue.find((m) => m.playerId === user.id);
+    if (existingInitial) {
+      this.restoreMemberConnection(initialRoom, existingInitial, socket);
+      ack({ ok: true, roomId: initialRoom.roomId });
+      return;
+    }
+
+    if (initialRoom.mode === 'bot' && initialRoom.hostId !== user.id) {
+      ack({ ok: false, error: 'Cannot join another player bot practice room.' });
+      return;
+    }
+    if (initialRoom.mode === 'private' && !viaInviteCode && initialRoom.hostId !== user.id) {
+      const inviteExpiry = initialRoom.invitedUsers.get(user.id) ?? 0;
+      if (Date.now() > inviteExpiry) {
+        ack({ ok: false, error: 'Private room requires a valid invite code or invitation.' });
+        return;
+      }
+    }
+
+    const [freshUser, isBlockedByHost] = await Promise.all([
+      this.ctx.db.getUserById(user.id),
+      this.ctx.db.isBlockedBetween(initialRoom.hostId, user.id),
+    ]);
+    if (!freshUser) {
+      ack({ ok: false, error: 'Account not found.' });
+      return;
+    }
+    if (isBlockedByHost) {
+      ack({ ok: false, error: 'Cannot join this table.' });
+      return;
+    }
+
     const room = this.rooms.get(roomId);
     if (!room) {
       ack({ ok: false, error: 'Room is closed.' });
       return;
     }
-
-    const existing =
-      room.members.find((m) => m.playerId === user.id) ??
+    const existingAfter =
+      room.members.find((m) => m.playerId === user.id && (!m.isBot || m.autopilot)) ??
       room.waitingQueue.find((m) => m.playerId === user.id);
-    if (existing) {
-      this.restoreMemberConnection(room, existing, socket);
+    if (existingAfter) {
+      this.restoreMemberConnection(room, existingAfter, socket);
       ack({ ok: true, roomId: room.roomId });
       return;
     }
+    if (room.members.some((m) => m.playerId === user.id)) {
+      ack({ ok: false, error: 'Wait for the current hand to finish before rejoining.' });
+      return;
+    }
 
-    const freshUser = (await this.ctx.db.getUserById(user.id)) ?? user;
     if (freshUser.chips < room.config.minBuyIn) {
       ack({
         ok: false,
@@ -507,6 +604,7 @@ export class HoldemController {
       username: freshUser.username,
       displayName: freshUser.displayName,
       avatar: freshUser.avatar,
+      originallyHuman: true,
       isBot: false,
       stack: buyIn,
       isSittingOut: false,
@@ -581,27 +679,31 @@ export class HoldemController {
     payload: { smallBlind?: number; bigBlind?: number; maxSeats?: 6 | 9; buyIn?: number },
     ack: (res: { ok: true; roomId: string } | { ok: false; error: string }) => void,
   ): Promise<void> {
-    const sb = payload.smallBlind ?? DEFAULT_HOLDEM_CONFIG.smallBlind;
-    const bb = payload.bigBlind ?? Math.max(sb * 2, DEFAULT_HOLDEM_CONFIG.bigBlind);
-    const maxSeats: 6 | 9 = payload.maxSeats === 9 ? 9 : 6;
-    const cfg = createHoldemConfigForBlinds(sb, bb, maxSeats);
+    const cfg = resolveAllowedHoldemConfig(payload);
+    if (!cfg) {
+      ack({ ok: false, error: 'Invalid Poker blind tier.' });
+      return;
+    }
 
-    const freshUser = (await this.ctx.db.getUserById(user.id)) ?? user;
+    const freshUser = await this.ctx.db.getUserById(user.id);
+    if (!freshUser) {
+      ack({ ok: false, error: 'Account not found.' });
+      return;
+    }
     if (freshUser.chips < cfg.minBuyIn) {
       ack({
         ok: false,
-        error: `Not enough chips for ${formatBlind(sb)}/${formatBlind(bb)} table (min buy-in ${cfg.minBuyIn.toLocaleString()}).`,
+        error: `Not enough chips for ${formatBlind(cfg.smallBlind)}/${formatBlind(cfg.bigBlind)} table (min buy-in ${cfg.minBuyIn.toLocaleString()}).`,
       });
       return;
     }
 
-    // Find open public Hold'em table matching blinds & maxSeats
     const openRoom =
       [...this.rooms.values()].find(
         (r) =>
           r.mode === 'public' &&
           r.config.bigBlind === cfg.bigBlind &&
-          r.config.maxSeats === maxSeats &&
+          r.config.maxSeats === cfg.maxSeats &&
           r.members.length < r.config.maxSeats &&
           !r.members.some((m) => m.playerId === user.id) &&
           freshUser.chips >= r.config.minBuyIn,
@@ -619,7 +721,6 @@ export class HoldemController {
       return;
     }
 
-    // Create fresh public Hold'em table + 15s quick-match bot-fill fallback
     this.ctx.leaveAnyRoom(socket, user.id);
     const buyIn = this.resolveBuyIn(freshUser.chips, cfg, payload.buyIn);
     const roomId = `room_${crypto.randomUUID().slice(0, 8)}`;
@@ -638,6 +739,7 @@ export class HoldemController {
           username: freshUser.username,
           displayName: freshUser.displayName,
           avatar: freshUser.avatar,
+          originallyHuman: true,
           isBot: false,
           stack: buyIn,
           isSittingOut: false,
@@ -646,8 +748,11 @@ export class HoldemController {
         },
       ],
       waitingQueue: [],
+      invitedUsers: new Map(),
       engine: null,
       processedActionIds: new Set(),
+      settling: false,
+      dealingNext: false,
       countdownSeconds: null,
       turnDeadline: null,
       timeBankActiveForSeat: null,
@@ -688,6 +793,10 @@ export class HoldemController {
       ack?.({ ok: false, error: 'Only the host can add bots.' });
       return;
     }
+    if ((room.engine && room.engine.phase !== 'WAITING') || room.countdownSeconds !== null) {
+      ack?.({ ok: false, error: 'Cannot add bots while a hand is active.' });
+      return;
+    }
     const missing = room.config.maxSeats - room.members.length;
     if (missing > 0) {
       this.addBotsToRoom(room, missing, difficulty);
@@ -706,7 +815,11 @@ export class HoldemController {
       ack?.({ ok: false, error: 'Only the host can start the table.' });
       return;
     }
-    if (room.countdownSeconds !== null) {
+    if (room.engine && room.engine.phase !== 'WAITING') {
+      ack?.({ ok: false, error: 'Table is already running.' });
+      return;
+    }
+    if (room.countdownSeconds !== null || room.settling) {
       ack?.({ ok: true });
       return;
     }
@@ -724,11 +837,16 @@ export class HoldemController {
     ack?: (res: { ok: boolean; error?: string }) => void,
   ): void {
     const room = this.getUserRoom(userId);
-    if (!room || !room.engine) {
+    if (!room || !room.engine || room.settling) {
       ack?.({ ok: false, error: 'Hand is not active.' });
       return;
     }
-    if (room.processedActionIds.has(payload.actionId)) {
+    if (!payload || typeof payload.actionId !== 'string' || !payload.actionId.trim() || payload.actionId.length > 64) {
+      ack?.({ ok: false, error: 'Invalid action payload.' });
+      return;
+    }
+    const actionKey = `${userId}:${payload.actionId}`;
+    if (room.processedActionIds.has(actionKey)) {
       ack?.({ ok: true });
       return;
     }
@@ -743,7 +861,7 @@ export class HoldemController {
       return;
     }
 
-    room.processedActionIds.add(payload.actionId);
+    room.processedActionIds.add(actionKey);
     void this.afterEngineStep(room, res.state, res.handResult);
     ack?.({ ok: true });
   }
@@ -804,7 +922,6 @@ export class HoldemController {
       if (seat) {
         seat.isSittingOut = Boolean(sitOut);
       }
-      // If sitting back in while waiting for enough players, deal next hand cleanly
       if (
         !sitOut &&
         (room.engine.phase === 'WAITING' || room.engine.phase === 'SHOWDOWN') &&
@@ -837,15 +954,18 @@ export class HoldemController {
       return;
     }
 
-    // Allow top-up when WAITING, SHOWDOWN, sitting out, or folded from the current hand
+    if (room.settling) {
+      ack?.({ ok: false, error: 'Wait for the current hand settlement to finish.' });
+      return;
+    }
+
     const engineSeat = room.engine?.seats.find((s) => s.playerId === userId);
-    const activelyInPlay =
+    const handActive =
       room.engine !== null &&
       room.engine.phase !== 'WAITING' &&
-      room.engine.phase !== 'SHOWDOWN' &&
-      Boolean(engineSeat?.inHand && !engineSeat.hasFolded);
-    if (activelyInPlay) {
-      ack?.({ ok: false, error: 'Top-up is available between hands or after folding.' });
+      room.engine.phase !== 'SHOWDOWN';
+    if (handActive && engineSeat && (engineSeat.totalCommitted > 0 || (engineSeat.inHand && !engineSeat.hasFolded))) {
+      ack?.({ ok: false, error: 'Top-up is available after the current hand finishes.' });
       return;
     }
 
@@ -858,6 +978,10 @@ export class HoldemController {
     const freshUser = await this.ctx.db.getUserById(userId);
     if (!freshUser) {
       ack?.({ ok: false, error: 'Account not found.' });
+      return;
+    }
+    if (!this.rooms.has(room.roomId) || room.settling) {
+      ack?.({ ok: false, error: 'Table state changed, please retry.' });
       return;
     }
 
@@ -893,11 +1017,15 @@ export class HoldemController {
       ack?.({ ok: false, error: 'Room not found.' });
       return;
     }
-    if (room.engine && room.engine.phase !== 'SHOWDOWN' && room.engine.phase !== 'WAITING') {
-      ack?.({ ok: false, error: 'Current hand is still in progress.' });
+    if (!room.members.some((m) => m.playerId === userId && (!m.isBot || m.autopilot))) {
+      ack?.({ ok: false, error: 'Only seated players can advance the hand.' });
       return;
     }
-    if (room.countdownSeconds !== null) {
+    if (!room.engine || room.engine.phase !== 'SHOWDOWN') {
+      ack?.({ ok: false, error: 'Current hand is not ready for next deal.' });
+      return;
+    }
+    if (room.countdownSeconds !== null || room.settling || room.dealingNext) {
       ack?.({ ok: true });
       return;
     }
@@ -983,6 +1111,12 @@ export class HoldemController {
     const room = this.getUserRoom(userId);
     if (!room) return false;
     socket.leave(room.roomId);
+    const sids = this.ctx.userSockets.get(userId);
+    if (sids) {
+      for (const sid of sids) {
+        this.ctx.io.sockets.sockets.get(sid)?.leave(room.roomId);
+      }
+    }
     this.removeMemberFromRoom(room, userId);
     return true;
   }
@@ -1023,6 +1157,35 @@ export class HoldemController {
       (m) => (!m.isBot || m.autopilot) && m.playerId !== userId,
     );
     if (remainingHumans.length === 0 && room.waitingQueue.length === 0) {
+      // Forfeit committed pot chips if abandoning an active hand against bots.
+      if (
+        member?.originallyHuman &&
+        room.engine &&
+        room.engine.phase !== 'WAITING' &&
+        room.engine.phase !== 'SHOWDOWN'
+      ) {
+        const seat = room.engine.seats.find((s) => s.playerId === userId);
+        if (seat && seat.totalCommitted > 0) {
+          const forfeit = seat.totalCommitted;
+          void this.ctx.db
+            .recordHoldemHand(userId, {
+              isMultiplayer: false,
+              won: false,
+              reachedShowdown: false,
+              chipDelta: -forfeit,
+            })
+            .then((rec) => {
+              if (rec) {
+                this.ctx.notifyWalletUpdated(
+                  userId,
+                  rec.user.chips,
+                  `Keluar saat hand aktif: -${forfeit.toLocaleString()} chip dipotong.`,
+                );
+              }
+            })
+            .catch((err) => console.error('[HoldemController] abandon forfeit error:', err));
+        }
+      }
       this.destroyRoom(room);
       return;
     }
@@ -1042,7 +1205,6 @@ export class HoldemController {
       }
       this.broadcastRoomState(room);
     } else if (member) {
-      // Mid-hand leave: mark sitting out & fold immediately if currently their turn
       member.autopilot = false;
       member.isBot = true;
       member.botDifficulty = 'easy';
@@ -1133,6 +1295,7 @@ export class HoldemController {
         playerId: `bot_${crypto.randomUUID().slice(0, 6)}`,
         displayName: profile.name,
         avatar: profile.avatar,
+        originallyHuman: false,
         isBot: true,
         botDifficulty: difficulty,
         stack: botStack,
@@ -1178,6 +1341,7 @@ export class HoldemController {
   }
 
   private startFirstHand(room: HoldemRoom): void {
+    room.processedActionIds.clear();
     const inputs: HoldemPlayerInput[] = room.members.slice(0, room.config.maxSeats).map((m) => ({
       playerId: m.playerId,
       username: m.username,
@@ -1196,82 +1360,93 @@ export class HoldemController {
   }
 
   private async dealNextHand(room: HoldemRoom): Promise<void> {
-    this.clearNextHandTimer(room);
+    if (room.dealingNext || room.settling) return;
+    room.dealingNext = true;
+    try {
+      this.clearNextHandTimer(room);
+      room.processedActionIds.clear();
 
-    // 1. Remove any players who explicitly left mid-hand
-    room.members = room.members.filter((m) => !(m.isBot && !m.autopilot && m.isSittingOut));
+      room.members = room.members.filter((m) => !(m.isBot && !m.autopilot && m.isSittingOut));
 
-    // 2. Promote waiting players into open or bot seats
-    await this.promoteWaitingPlayers(room);
+      await this.promoteWaitingPlayers(room);
+      if (!this.rooms.has(room.roomId)) return;
 
-    // 3. Refill busted bots so practice/online tables remain playable; auto-sit-out busted humans
-    const botRefillStack = Math.min(room.config.maxBuyIn, room.config.bigBlind * 50);
-    for (const m of room.members) {
-      if (m.isBot && !m.autopilot) {
-        if (m.stack < room.config.bigBlind) {
-          m.stack = botRefillStack;
+      const botRefillStack = Math.min(room.config.maxBuyIn, room.config.bigBlind * 50);
+      for (const m of room.members) {
+        if (!m.originallyHuman) {
+          if (m.stack < room.config.bigBlind) {
+            m.stack = botRefillStack;
+          }
+        } else {
+          const fresh = await this.ctx.db.getUserById(m.playerId);
+          if (fresh) {
+            m.stack = Math.min(m.stack, fresh.chips, room.config.maxBuyIn);
+            m.displayName = fresh.displayName;
+            m.avatar = fresh.avatar;
+            m.username = fresh.username;
+          }
+          if (m.stack <= 0) {
+            m.isSittingOut = true;
+          }
         }
-      } else {
-        if (m.stack <= 0) {
-          m.isSittingOut = true;
+      }
+      if (!this.rooms.has(room.roomId)) return;
+
+      const playableCount = room.members.filter((m) => !m.isSittingOut && m.stack > 0).length;
+      if (playableCount < 2) {
+        if (room.engine) {
+          room.engine = {
+            ...room.engine,
+            phase: 'WAITING',
+            currentTurnSeat: null,
+            communityCards: [],
+            pots: [],
+          };
+        }
+        this.broadcastRoomState(room);
+        return;
+      }
+
+      const prevHandNo = room.engine?.handNumber ?? 0;
+      const prevDealer = room.engine?.dealerSeat ?? 0;
+      const prevHistory = room.engine?.handHistory ?? [];
+      const prevVersion = room.engine?.version ?? 0;
+      const prevTimeBanks = new Map(
+        (room.engine?.seats ?? []).map((s) => [s.playerId, s.timeBankRemainingMs]),
+      );
+
+      const inputs: HoldemPlayerInput[] = room.members.slice(0, room.config.maxSeats).map((m) => ({
+        playerId: m.playerId,
+        username: m.username,
+        displayName: m.displayName,
+        avatar: m.avatar,
+        isBot: m.isBot,
+        botDifficulty: m.botDifficulty,
+        stack: m.stack,
+        isConnected: m.isConnected,
+        isSittingOut: m.isSittingOut,
+      }));
+
+      const rebuilt = createHoldemState(inputs, room.config);
+      for (const s of rebuilt.seats) {
+        const savedTb = prevTimeBanks.get(s.playerId);
+        if (typeof savedTb === 'number') {
+          s.timeBankRemainingMs = Math.min(room.config.timeBankMs, savedTb + 2_000);
         }
       }
+      const carry: HoldemEngineState = {
+        ...rebuilt,
+        version: prevVersion,
+        handNumber: prevHandNo,
+        dealerSeat: prevDealer % rebuilt.seats.length,
+        handHistory: prevHistory,
+      };
+
+      const started = startHoldemHand(carry);
+      void this.afterEngineStep(room, started, started.lastResult ?? undefined);
+    } finally {
+      room.dealingNext = false;
     }
-
-    const playableCount = room.members.filter((m) => !m.isSittingOut && m.stack > 0).length;
-    if (playableCount < 2) {
-      // Not enough funded/active players to deal -> pause cleanly in WAITING
-      if (room.engine) {
-        room.engine = {
-          ...room.engine,
-          phase: 'WAITING',
-          currentTurnSeat: null,
-          communityCards: [],
-          pots: [],
-        };
-      }
-      this.broadcastRoomState(room);
-      return;
-    }
-
-    const prevHandNo = room.engine?.handNumber ?? 0;
-    const prevDealer = room.engine?.dealerSeat ?? 0;
-    const prevHistory = room.engine?.handHistory ?? [];
-    const prevVersion = room.engine?.version ?? 0;
-    const prevTimeBanks = new Map(
-      (room.engine?.seats ?? []).map((s) => [s.playerId, s.timeBankRemainingMs]),
-    );
-
-    const inputs: HoldemPlayerInput[] = room.members.slice(0, room.config.maxSeats).map((m) => ({
-      playerId: m.playerId,
-      username: m.username,
-      displayName: m.displayName,
-      avatar: m.avatar,
-      isBot: m.isBot,
-      botDifficulty: m.botDifficulty,
-      stack: m.stack,
-      isConnected: m.isConnected,
-      isSittingOut: m.isSittingOut,
-    }));
-
-    const rebuilt = createHoldemState(inputs, room.config);
-    for (const s of rebuilt.seats) {
-      const savedTb = prevTimeBanks.get(s.playerId);
-      if (typeof savedTb === 'number') {
-        // Refill +2s of timebank per hand up to max timeBankMs
-        s.timeBankRemainingMs = Math.min(room.config.timeBankMs, savedTb + 2_000);
-      }
-    }
-    const carry: HoldemEngineState = {
-      ...rebuilt,
-      version: prevVersion,
-      handNumber: prevHandNo,
-      dealerSeat: prevDealer % rebuilt.seats.length,
-      handHistory: prevHistory,
-    };
-
-    const started = startHoldemHand(carry);
-    void this.afterEngineStep(room, started, started.lastResult ?? undefined);
   }
 
   private async promoteWaitingPlayers(room: HoldemRoom): Promise<void> {
@@ -1321,45 +1496,64 @@ export class HoldemController {
     this.clearTurnTimers(room);
     room.engine = nextState;
 
-    // Sync member stacks
     for (const seat of nextState.seats) {
       const m = room.members.find((x) => x.playerId === seat.playerId);
       if (m) m.stack = seat.stack;
     }
 
     if (handResult) {
-      const humanCount = room.members.filter((m) => !m.isBot || m.autopilot).length;
-      const isMultiplayer = humanCount >= 2;
+      // Snapshot human-owned seats before any await so mid-settlement leaves cannot skip DB writes.
+      const humanMemberIds = new Set(
+        room.members.filter((m) => m.originallyHuman).map((m) => m.playerId),
+      );
+      const activeDealtHumans = nextState.seats.filter(
+        (s) => s.inHand && humanMemberIds.has(s.playerId),
+      ).length;
+      const isMultiplayer = activeDealtHumans >= 2 && room.mode !== 'bot';
       const winnerSet = new Set<number>(handResult.pots.flatMap((p) => p.winnerSeats));
 
-      for (const s of handResult.settlements) {
-        const seat = nextState.seats[s.seatIndex];
-        const member = seat ? room.members.find((m) => m.playerId === seat.playerId) : undefined;
-        if (!seat || (seat.isBot && !member?.autopilot)) continue;
-        try {
-          const rec = await this.ctx.db.recordHoldemHand(seat.playerId, {
-            isMultiplayer,
-            won: winnerSet.has(s.seatIndex),
-            reachedShowdown: !handResult.wonByFold,
-            chipDelta: s.netDelta,
-          });
-          if (rec && member?.socketId) {
-            this.ctx.io.to(member.socketId).emit('wallet:updated', {
-              chips: rec.user.chips,
-              xp: rec.user.xp,
-              level: rec.user.level,
-              xpDelta: rec.xpEarned,
-              leveledUp: rec.leveledUp,
-              notice: rec.leveledUp
-                ? `LEVEL UP! You reached Lv.${rec.user.level} (+${rec.xpEarned} EXP)`
-                : undefined,
+      room.settling = true;
+      try {
+        for (const s of handResult.settlements) {
+          const seat = nextState.seats[s.seatIndex];
+          if (!seat || !humanMemberIds.has(seat.playerId)) continue;
+          const member = room.members.find((m) => m.playerId === seat.playerId);
+          try {
+            const rec = await this.ctx.db.recordHoldemHand(seat.playerId, {
+              isMultiplayer,
+              won: winnerSet.has(s.seatIndex),
+              reachedShowdown: !handResult.wonByFold,
+              chipDelta: s.netDelta,
             });
+            if (rec) {
+              if (member) {
+                member.stack = Math.min(member.stack, rec.user.chips);
+              }
+              const sids = this.ctx.userSockets.get(seat.playerId);
+              if (sids) {
+                for (const sid of sids) {
+                  this.ctx.io.to(sid).emit('wallet:updated', {
+                    chips: rec.user.chips,
+                    xp: rec.user.xp,
+                    level: rec.user.level,
+                    xpDelta: rec.xpEarned,
+                    leveledUp: rec.leveledUp,
+                    notice: rec.leveledUp
+                      ? `LEVEL UP! You reached Lv.${rec.user.level} (+${rec.xpEarned} EXP)`
+                      : undefined,
+                  });
+                }
+              }
+            }
+          } catch (err) {
+            console.error('[HoldemController] recordHoldemHand error:', err);
           }
-        } catch (err) {
-          console.error('[HoldemController] recordHoldemHand error:', err);
         }
+      } finally {
+        room.settling = false;
       }
 
+      if (!this.rooms.has(room.roomId)) return;
       this.broadcastRoomState(room);
       this.ctx.io.to(room.roomId).emit('room:event', {
         name: 'hand_result',
@@ -1381,11 +1575,11 @@ export class HoldemController {
 
     const extraBotDelayMs =
       nextState.phase === 'PREFLOP' && !nextState.lastActorAction
-        ? 1250 // Let hole-card dealing animation & sound complete before first bot acts
+        ? 1250
         : nextState.communityCards.length > prevBoardCount
           ? nextState.communityCards.length === 3 && prevBoardCount === 0
-            ? 1050 // Let 3-card Flop 3D flip animation complete cleanly before bot acts
-            : 750 // Let Turn / River card flip complete cleanly
+            ? 1050
+            : 750
           : prevPhase === 'WAITING'
             ? 900
             : 0;
@@ -1403,8 +1597,8 @@ export class HoldemController {
     const activeSeat = engine.seats[engine.currentTurnSeat];
     if (!activeSeat) return;
 
-    // If seated human toggled Sit Out mid-hand, auto-check or auto-fold briskly
-    if (activeSeat.isSittingOut && !activeSeat.isBot) {
+    // Always auto-check or auto-fold any sitting-out or departed seat before bot AI runs.
+    if (activeSeat.isSittingOut) {
       room.botTimer = setTimeout(() => {
         if (!room.engine || room.engine.currentTurnSeat !== activeSeat.seatIndex) return;
         const legal = getHoldemLegalActions(room.engine, activeSeat.playerId);
@@ -1456,7 +1650,6 @@ export class HoldemController {
       const seatNow = room.engine.seats[room.engine.currentTurnSeat];
       if (!seatNow || seatNow.playerId !== playerId) return;
 
-      // Auto-trigger time bank once if player is connected and has time bank left
       if (allowAutoTimeBank && seatNow.isConnected && seatNow.timeBankRemainingMs > 0) {
         const extraMs = Math.min(15_000, seatNow.timeBankRemainingMs);
         seatNow.timeBankRemainingMs = Math.max(0, seatNow.timeBankRemainingMs - extraMs);
@@ -1466,7 +1659,6 @@ export class HoldemController {
         return;
       }
 
-      // Final timeout -> auto-check if free, otherwise auto-fold
       const legal = getHoldemLegalActions(room.engine, seatNow.playerId);
       const fallbackAction: HoldemActionType = legal?.canCheck ? 'check' : 'fold';
       const res = applyHoldemAction(room.engine, seatNow.playerId, fallbackAction);

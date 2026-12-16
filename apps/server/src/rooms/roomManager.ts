@@ -1,3 +1,4 @@
+// coded by : arxenovasocial.com
 import crypto from 'node:crypto';
 import type { Server, Socket } from 'socket.io';
 import {
@@ -58,12 +59,44 @@ const VALID_THROW_ITEMS = new Set<ThrowableItemId>([
   'prank',
 ]);
 const THROW_COOLDOWN_MS = 1_100;
+const CHAT_COOLDOWN_MS = 350;
+const INVITE_TTL_MS = 10 * 60 * 1000;
+
+const ALLOWED_CAPSA_STAKES = new Set<number>([
+  1_000, 3_000, 5_000, 20_000, 50_000, 100_000, 250_000, 1_000_000, 5_000_000,
+]);
+
+function resolveAllowedCapsaConfig(requested?: Partial<CapsaConfig>): CapsaConfig | null {
+  const stake = requested?.baseStake ?? DEFAULT_CAPSA_CONFIG.baseStake;
+  if (typeof stake !== 'number' || !Number.isSafeInteger(stake) || !ALLOWED_CAPSA_STAKES.has(stake)) {
+    return null;
+  }
+  return {
+    ...DEFAULT_CAPSA_CONFIG,
+    baseStake: stake,
+    instantWinEnabled:
+      typeof requested?.instantWinEnabled === 'boolean'
+        ? requested.instantWinEnabled
+        : DEFAULT_CAPSA_CONFIG.instantWinEnabled,
+    jokerEnabled:
+      typeof requested?.jokerEnabled === 'boolean'
+        ? requested.jokerEnabled
+        : DEFAULT_CAPSA_CONFIG.jokerEnabled,
+  };
+}
+
+function safeAck<T>(ack: ((res: T) => void) | undefined, payload: T): void {
+  if (typeof ack === 'function') {
+    ack(payload);
+  }
+}
 
 interface RoomMember {
   playerId: string;
   username?: string;
   displayName: string;
   avatar: string;
+  originallyHuman: boolean;
   isBot: boolean;
   autopilot?: boolean;
   botDifficulty?: BotDifficulty;
@@ -82,9 +115,12 @@ interface CapsaRoom {
   config: CapsaConfig;
   members: RoomMember[];
   waitingQueue: RoomMember[];
+  invitedUsers: Map<string, number>;
   engine: CapsaEngineState | null;
   processedActionIds: Set<string>;
   shownThisRound: Set<string>;
+  settling: boolean;
+  transitioningRound: boolean;
   countdownSeconds: number | null;
   countdownTimer?: ReturnType<typeof setInterval>;
   quickMatchTimer?: ReturnType<typeof setTimeout>;
@@ -99,10 +135,12 @@ interface CapsaRoom {
 
 export class RoomManager {
   private rooms = new Map<string, CapsaRoom>();
-  private inviteIndex = new Map<string, string>(); // inviteCode -> roomId
-  private userRoomMap = new Map<string, string>(); // userId -> roomId
-  private userSockets = new Map<string, Set<string>>(); // userId -> Set<socketId>
-  private lastThrowAt = new Map<string, number>(); // userId -> timestamp
+  private inviteIndex = new Map<string, string>();
+  private userRoomMap = new Map<string, string>();
+  private userSockets = new Map<string, Set<string>>();
+  private roomTransitionLocks = new Set<string>();
+  private lastThrowAt = new Map<string, number>();
+  private lastChatAt = new Map<string, number>();
   private holdem: HoldemController;
 
   constructor(
@@ -118,6 +156,8 @@ export class RoomManager {
       generateInviteCode: () => this.generateInviteCode(),
       leaveAnyRoom: (socket, userId) => this.leaveCurrentRoom(socket, userId),
       getPlayerRoomPresence: (userId) => this.getPlayerRoomPresence(userId),
+      notifyWalletUpdated: (userId, chips, notice) =>
+        this.notifyWalletUpdated(userId, chips, notice),
     });
   }
 
@@ -160,6 +200,8 @@ export class RoomManager {
       } else if (!room.engine) {
         this.broadcastRoomState(room);
       }
+    } else {
+      this.holdem.syncWalletUpdate(userId, chips);
     }
 
     const sockets = this.userSockets.get(userId);
@@ -196,6 +238,7 @@ export class RoomManager {
     }
 
     this.lastThrowAt.delete(userId);
+    this.lastChatAt.delete(userId);
     const socketIds = this.userSockets.get(userId);
     if (socketIds) {
       for (const sid of [...socketIds]) {
@@ -212,6 +255,7 @@ export class RoomManager {
   getPlayerRoomPresence(userId: string): PlayerRoomPresence | undefined {
     const room = this.getUserRoom(userId);
     if (!room) return this.holdem.getPlayerRoomPresence(userId);
+    if (room.mode !== 'public') return undefined;
     const isGameRunning =
       room.countdownSeconds !== null ||
       (room.engine !== null && room.engine.phase !== 'WAITING');
@@ -384,7 +428,6 @@ export class RoomManager {
     }
     socketSet.add(socket.id);
 
-    // Reconnect check: if user already belongs to an active room (Capsa or Hold'em), restore them!
     const existingRoomId = this.userRoomMap.get(user.id);
     if (existingRoomId) {
       const room = this.rooms.get(existingRoomId);
@@ -401,23 +444,41 @@ export class RoomManager {
     }
 
     socket.on('room:create', async (payload, ack) => {
+      if (this.roomTransitionLocks.has(user.id)) {
+        safeAck(ack, { ok: false, error: 'Sedang memproses perpindahan meja, tunggu sebentar.' });
+        return;
+      }
+      this.roomTransitionLocks.add(user.id);
       try {
+        if (!payload || typeof payload !== 'object') {
+          safeAck(ack, { ok: false, error: 'Permintaan tidak valid.' });
+          return;
+        }
+        if (payload.mode !== 'public' && payload.mode !== 'private' && payload.mode !== 'bot') {
+          safeAck(ack, { ok: false, error: 'Mode meja tidak valid.' });
+          return;
+        }
         if (payload.gameType === 'holdem') {
-          await this.holdem.createRoom(socket, user, payload, ack);
+          await this.holdem.createRoom(socket, user, payload, (res) => safeAck(ack, res));
           return;
         }
         if (payload.gameType !== 'capsa') {
-          ack({ ok: false, error: 'Unsupported game type.' });
+          safeAck(ack, { ok: false, error: 'Unsupported game type.' });
           return;
         }
-        const freshUser = (await this.db.getUserById(user.id)) ?? user;
-        const config: CapsaConfig = {
-          ...DEFAULT_CAPSA_CONFIG,
-          ...payload.config,
-        };
+        const config = resolveAllowedCapsaConfig(payload.config);
+        if (!config) {
+          safeAck(ack, { ok: false, error: 'Nominal taruhan meja tidak valid.' });
+          return;
+        }
+        const freshUser = await this.db.getUserById(user.id);
+        if (!freshUser) {
+          safeAck(ack, { ok: false, error: 'Akun tidak ditemukan.' });
+          return;
+        }
         const minChips = getMinChipsForStake(config.baseStake);
         if (freshUser.chips < minChips) {
-          ack({
+          safeAck(ack, {
             ok: false,
             error: `Not enough chips for this table (minimum ${minChips.toLocaleString()} chips required).`,
           });
@@ -434,12 +495,13 @@ export class RoomManager {
           inviteCode,
           mode: payload.mode,
           name:
-            payload.name?.trim().slice(0, 32) ||
-            (payload.mode === 'bot'
-              ? 'Practice vs Bots'
-              : payload.mode === 'private'
-                ? `${freshUser.displayName}'s Private Room`
-                : `${freshUser.displayName}'s Public Table`),
+            typeof payload.name === 'string' && payload.name.trim()
+              ? payload.name.trim().slice(0, 32)
+              : payload.mode === 'bot'
+                ? 'Practice vs Bots'
+                : payload.mode === 'private'
+                  ? `${freshUser.displayName}'s Private Room`
+                  : `${freshUser.displayName}'s Public Table`,
           hostId: freshUser.id,
           config,
           members: [
@@ -448,6 +510,7 @@ export class RoomManager {
               username: freshUser.username,
               displayName: freshUser.displayName,
               avatar: freshUser.avatar,
+              originallyHuman: true,
               isBot: false,
               chips: freshUser.chips,
               socketId: socket.id,
@@ -455,9 +518,12 @@ export class RoomManager {
             },
           ],
           waitingQueue: [],
+          invitedUsers: new Map(),
           engine: null,
           processedActionIds: new Set(),
           shownThisRound: new Set(),
+          settling: false,
+          transitioningRound: false,
           countdownSeconds: null,
           prePlayShowDeadline: null,
           botShowTimers: [],
@@ -469,7 +535,6 @@ export class RoomManager {
         this.userRoomMap.set(freshUser.id, roomId);
         socket.join(roomId);
 
-        // If vs Bot mode, auto-fill 3 bots and run 5-4-3-2-1 countdown before dealing
         if (payload.mode === 'bot') {
           const diff = payload.botDifficulty ?? 'medium';
           this.fillRemainingSeatsWithBots(room, diff);
@@ -478,49 +543,111 @@ export class RoomManager {
           this.broadcastRoomState(room);
         }
 
-        ack({ ok: true, roomId, inviteCode });
+        safeAck(ack, { ok: true, roomId, inviteCode });
       } catch (err) {
         console.error('[RoomManager] room:create error:', err);
-        ack({ ok: false, error: 'Gagal membuat room.' });
+        safeAck(ack, { ok: false, error: 'Gagal membuat room.' });
+      } finally {
+        this.roomTransitionLocks.delete(user.id);
       }
     });
 
     socket.on('room:join', async (payload, ack) => {
+      if (this.roomTransitionLocks.has(user.id)) {
+        safeAck(ack, { ok: false, error: 'Sedang memproses perpindahan meja, tunggu sebentar.' });
+        return;
+      }
+      this.roomTransitionLocks.add(user.id);
       try {
+        if (!payload || typeof payload !== 'object') {
+          safeAck(ack, { ok: false, error: 'Permintaan tidak valid.' });
+          return;
+        }
+        const rawCode =
+          typeof payload.inviteCode === 'string' && payload.inviteCode.trim()
+            ? payload.inviteCode.trim().toUpperCase()
+            : undefined;
+        const codeRoomId = rawCode ? this.inviteIndex.get(rawCode) : undefined;
+        const viaInviteCode = Boolean(codeRoomId);
         const targetId =
-          payload.roomId ??
-          (payload.inviteCode ? this.inviteIndex.get(payload.inviteCode.trim().toUpperCase()) : undefined);
+          typeof payload.roomId === 'string' && payload.roomId.trim()
+            ? payload.roomId.trim()
+            : codeRoomId;
 
         if (!targetId) {
-          ack({ ok: false, error: 'Kode room tidak ditemukan.' });
+          safeAck(ack, { ok: false, error: 'Kode room tidak ditemukan.' });
           return;
         }
 
+        const matchedCode = Boolean(
+          viaInviteCode && codeRoomId === targetId,
+        );
+
         if (this.holdem.hasRoom(targetId)) {
-          await this.holdem.joinRoom(socket, user, targetId, payload.buyIn, ack);
+          await this.holdem.joinRoom(
+            socket,
+            user,
+            targetId,
+            payload.buyIn,
+            (res) => safeAck(ack, res),
+            matchedCode,
+          );
+          return;
+        }
+
+        const initialRoom = this.rooms.get(targetId);
+        if (!initialRoom) {
+          safeAck(ack, { ok: false, error: 'Room sudah ditutup.' });
+          return;
+        }
+
+        const existingInitial =
+          initialRoom.members.find((m) => m.playerId === user.id && (!m.isBot || m.autopilot)) ??
+          initialRoom.waitingQueue.find((m) => m.playerId === user.id);
+        if (existingInitial) {
+          this.restoreMemberConnection(initialRoom, existingInitial, socket);
+          safeAck(ack, { ok: true, roomId: initialRoom.roomId });
+          return;
+        }
+
+        if (initialRoom.mode === 'bot' && initialRoom.hostId !== user.id) {
+          safeAck(ack, { ok: false, error: 'Tidak dapat masuk ke meja latihan bot pemain lain.' });
+          return;
+        }
+        if (initialRoom.mode === 'private' && !matchedCode && initialRoom.hostId !== user.id) {
+          const inviteExpiry = initialRoom.invitedUsers.get(user.id) ?? 0;
+          if (Date.now() > inviteExpiry) {
+            safeAck(ack, { ok: false, error: 'Room privat membutuhkan kode undangan yang valid.' });
+            return;
+          }
+        }
+
+        const [freshUser, isBlockedByHost] = await Promise.all([
+          this.db.getUserById(user.id),
+          this.db.isBlockedBetween(initialRoom.hostId, user.id),
+        ]);
+        if (!freshUser) {
+          safeAck(ack, { ok: false, error: 'Akun tidak ditemukan.' });
+          return;
+        }
+        if (isBlockedByHost) {
+          safeAck(ack, { ok: false, error: 'Tidak dapat bergabung ke meja ini.' });
           return;
         }
 
         const room = this.rooms.get(targetId);
         if (!room) {
-          ack({ ok: false, error: 'Room sudah ditutup.' });
+          safeAck(ack, { ok: false, error: 'Room sudah ditutup.' });
+          return;
+        }
+        if (room.members.some((m) => m.playerId === user.id)) {
+          safeAck(ack, { ok: false, error: 'Tunggu ronde selesai sebelum masuk kembali.' });
           return;
         }
 
-        // Already in this room (seated or waiting)?
-        const existing =
-          room.members.find((m) => m.playerId === user.id) ??
-          room.waitingQueue.find((m) => m.playerId === user.id);
-        if (existing) {
-          this.restoreMemberConnection(room, existing, socket);
-          ack({ ok: true, roomId: room.roomId });
-          return;
-        }
-
-        const freshUser = (await this.db.getUserById(user.id)) ?? user;
         const minChips = getMinChipsForStake(room.config.baseStake);
         if (freshUser.chips < minChips) {
-          ack({
+          safeAck(ack, {
             ok: false,
             error: `Not enough chips to join this table (minimum ${minChips.toLocaleString()} chips required).`,
           });
@@ -536,6 +663,7 @@ export class RoomManager {
           username: freshUser.username,
           displayName: freshUser.displayName,
           avatar: freshUser.avatar,
+          originallyHuman: true,
           isBot: false,
           chips: freshUser.chips,
           socketId: socket.id,
@@ -544,7 +672,7 @@ export class RoomManager {
 
         if (isGameRunning) {
           if (room.waitingQueue.length >= 4) {
-            ack({ ok: false, error: 'Waiting queue for this table is full.' });
+            safeAck(ack, { ok: false, error: 'Waiting queue for this table is full.' });
             return;
           }
           this.leaveCurrentRoom(socket, user.id);
@@ -556,7 +684,7 @@ export class RoomManager {
             data: { playerId: freshUser.id, displayName: freshUser.displayName, isWaiting: true },
           });
           this.broadcastRoomState(room);
-          ack({ ok: true, roomId: room.roomId });
+          safeAck(ack, { ok: true, roomId: room.roomId });
           return;
         }
 
@@ -574,10 +702,10 @@ export class RoomManager {
             this.userRoomMap.set(freshUser.id, room.roomId);
             socket.join(room.roomId);
             this.broadcastRoomState(room);
-            ack({ ok: true, roomId: room.roomId });
+            safeAck(ack, { ok: true, roomId: room.roomId });
             return;
           } else {
-            ack({ ok: false, error: 'Table is full (4/4 players).' });
+            safeAck(ack, { ok: false, error: 'Table is full (4/4 players).' });
             return;
           }
         }
@@ -597,36 +725,56 @@ export class RoomManager {
           this.broadcastRoomState(room);
         }
 
-        ack({ ok: true, roomId: room.roomId });
+        safeAck(ack, { ok: true, roomId: room.roomId });
       } catch (err) {
         console.error('[RoomManager] room:join error:', err);
-        ack({ ok: false, error: 'Gagal bergabung ke room.' });
+        safeAck(ack, { ok: false, error: 'Gagal bergabung ke room.' });
+      } finally {
+        this.roomTransitionLocks.delete(user.id);
       }
     });
 
     socket.on('room:quick_match', async (payload, ack) => {
+      if (this.roomTransitionLocks.has(user.id)) {
+        safeAck(ack, { ok: false, error: 'Sedang memproses perpindahan meja, tunggu sebentar.' });
+        return;
+      }
+      this.roomTransitionLocks.add(user.id);
       try {
+        if (!payload || typeof payload !== 'object') {
+          safeAck(ack, { ok: false, error: 'Permintaan tidak valid.' });
+          return;
+        }
         if (payload.gameType === 'holdem') {
-          await this.holdem.quickMatch(socket, user, payload, ack);
+          await this.holdem.quickMatch(socket, user, payload, (res) => safeAck(ack, res));
           return;
         }
         if (payload.gameType !== 'capsa') {
-          ack({ ok: false, error: 'Unsupported game type.' });
+          safeAck(ack, { ok: false, error: 'Unsupported game type.' });
           return;
         }
 
-        const requestedStake = payload.baseStake ?? DEFAULT_CAPSA_CONFIG.baseStake;
-        const freshCheckUser = (await this.db.getUserById(user.id)) ?? user;
-        const minChipsReq = getMinChipsForStake(requestedStake);
-        if (freshCheckUser.chips < minChipsReq) {
-          ack({
+        const config = resolveAllowedCapsaConfig({ baseStake: payload.baseStake });
+        if (!config) {
+          safeAck(ack, { ok: false, error: 'Nominal taruhan meja tidak valid.' });
+          return;
+        }
+
+        const freshUser = await this.db.getUserById(user.id);
+        if (!freshUser) {
+          safeAck(ack, { ok: false, error: 'Akun tidak ditemukan.' });
+          return;
+        }
+        const minChipsReq = getMinChipsForStake(config.baseStake);
+        if (freshUser.chips < minChipsReq) {
+          safeAck(ack, {
             ok: false,
             error: `Not enough chips for this stake (minimum ${minChipsReq.toLocaleString()} chips required).`,
           });
           return;
         }
 
-        // Find an open waiting public room (prefer matching baseStake if specified)
+        // All awaits finished above; room search and mutation below run synchronously.
         const openRoom =
           [...this.rooms.values()].find(
             (r) =>
@@ -635,8 +783,8 @@ export class RoomManager {
               r.countdownSeconds === null &&
               r.members.length < 4 &&
               !r.members.some((m) => m.playerId === user.id) &&
-              (!payload.baseStake || r.config.baseStake === payload.baseStake) &&
-              freshCheckUser.chips >= getMinChipsForStake(r.config.baseStake),
+              r.config.baseStake === config.baseStake &&
+              freshUser.chips >= getMinChipsForStake(r.config.baseStake),
           ) ??
           [...this.rooms.values()].find(
             (r) =>
@@ -645,17 +793,17 @@ export class RoomManager {
               r.countdownSeconds === null &&
               r.members.length < 4 &&
               !r.members.some((m) => m.playerId === user.id) &&
-              freshCheckUser.chips >= getMinChipsForStake(r.config.baseStake),
+              freshUser.chips >= getMinChipsForStake(r.config.baseStake),
           );
 
         if (openRoom) {
           this.leaveCurrentRoom(socket, user.id);
-          const freshUser = (await this.db.getUserById(user.id)) ?? user;
           openRoom.members.push({
             playerId: freshUser.id,
             username: freshUser.username,
             displayName: freshUser.displayName,
             avatar: freshUser.avatar,
+            originallyHuman: true,
             isBot: false,
             chips: freshUser.chips,
             socketId: socket.id,
@@ -670,13 +818,11 @@ export class RoomManager {
           } else {
             this.broadcastRoomState(openRoom);
           }
-          ack({ ok: true, roomId: openRoom.roomId });
+          safeAck(ack, { ok: true, roomId: openRoom.roomId });
           return;
         }
 
-        // Otherwise create a new public room and schedule 15s auto-bot fill
         this.leaveCurrentRoom(socket, user.id);
-        const freshUser = (await this.db.getUserById(user.id)) ?? user;
         const roomId = `room_${crypto.randomUUID().slice(0, 8)}`;
         const inviteCode = this.generateInviteCode();
         const room: CapsaRoom = {
@@ -685,16 +831,14 @@ export class RoomManager {
           mode: 'public',
           name: `Quick Table #${crypto.randomInt(100, 999)}`,
           hostId: freshUser.id,
-          config: {
-            ...DEFAULT_CAPSA_CONFIG,
-            baseStake: payload.baseStake ?? DEFAULT_CAPSA_CONFIG.baseStake,
-          },
+          config,
           members: [
             {
               playerId: freshUser.id,
               username: freshUser.username,
               displayName: freshUser.displayName,
               avatar: freshUser.avatar,
+              originallyHuman: true,
               isBot: false,
               chips: freshUser.chips,
               socketId: socket.id,
@@ -702,9 +846,12 @@ export class RoomManager {
             },
           ],
           waitingQueue: [],
+          invitedUsers: new Map(),
           engine: null,
           processedActionIds: new Set(),
           shownThisRound: new Set(),
+          settling: false,
+          transitioningRound: false,
           countdownSeconds: null,
           prePlayShowDeadline: null,
           botShowTimers: [],
@@ -716,7 +863,6 @@ export class RoomManager {
         socket.join(roomId);
         this.broadcastRoomState(room);
 
-        // Quick Match fallback: if still waiting after 15s, fill remaining seats with bots and start
         room.quickMatchTimer = setTimeout(() => {
           room.quickMatchTimer = undefined;
           if (!this.rooms.has(room.roomId)) return;
@@ -728,56 +874,80 @@ export class RoomManager {
           this.beginRoomCountdown(room, () => this.startRoomGame(room));
         }, QUICK_MATCH_BOT_FILL_MS);
 
-        ack({ ok: true, roomId });
+        safeAck(ack, { ok: true, roomId });
       } catch (err) {
         console.error('[RoomManager] room:quick_match error:', err);
-        ack({ ok: false, error: 'Gagal mencari meja cepat.' });
+        safeAck(ack, { ok: false, error: 'Gagal mencari meja cepat.' });
+      } finally {
+        this.roomTransitionLocks.delete(user.id);
       }
     });
 
     socket.on('room:fill_bots', (payload, ack) => {
-      if (this.holdem.getUserRoom(user.id)) {
-        this.holdem.fillBots(user.id, payload.botDifficulty ?? 'medium', ack);
-        return;
+      try {
+        const diff: BotDifficulty =
+          payload?.botDifficulty === 'easy' || payload?.botDifficulty === 'hard'
+            ? payload.botDifficulty
+            : 'medium';
+        if (this.holdem.getUserRoom(user.id)) {
+          this.holdem.fillBots(user.id, diff, (res) => safeAck(ack, res));
+          return;
+        }
+        const room = this.getUserRoom(user.id);
+        if (!room) {
+          safeAck(ack, { ok: false, error: 'Kamu tidak berada di dalam room.' });
+          return;
+        }
+        if (room.hostId !== user.id) {
+          safeAck(ack, { ok: false, error: 'Hanya host yang bisa mengisi kursi dengan bot.' });
+          return;
+        }
+        if ((room.engine && room.engine.phase !== 'WAITING') || room.countdownSeconds !== null) {
+          safeAck(ack, { ok: false, error: 'Tidak bisa menambah bot saat permainan berjalan.' });
+          return;
+        }
+        this.fillRemainingSeatsWithBots(room, diff);
+        this.broadcastRoomState(room);
+        safeAck(ack, { ok: true });
+      } catch (err) {
+        console.error('[RoomManager] room:fill_bots error:', err);
+        safeAck(ack, { ok: false, error: 'Gagal menambah bot.' });
       }
-      const room = this.getUserRoom(user.id);
-      if (!room) {
-        ack?.({ ok: false, error: 'Kamu tidak berada di dalam room.' });
-        return;
-      }
-      if (room.hostId !== user.id) {
-        ack?.({ ok: false, error: 'Hanya host yang bisa mengisi kursi dengan bot.' });
-        return;
-      }
-      this.fillRemainingSeatsWithBots(room, payload.botDifficulty ?? 'medium');
-      this.broadcastRoomState(room);
-      ack?.({ ok: true });
     });
 
     socket.on('room:start', (ack) => {
-      if (this.holdem.getUserRoom(user.id)) {
-        this.holdem.startRoom(user.id, ack);
-        return;
+      try {
+        if (this.holdem.getUserRoom(user.id)) {
+          this.holdem.startRoom(user.id, (res) => safeAck(ack, res));
+          return;
+        }
+        const room = this.getUserRoom(user.id);
+        if (!room) {
+          safeAck(ack, { ok: false, error: 'Kamu tidak berada di dalam room.' });
+          return;
+        }
+        if (room.hostId !== user.id) {
+          safeAck(ack, { ok: false, error: 'Hanya host yang bisa memulai permainan.' });
+          return;
+        }
+        if (room.engine && room.engine.phase !== 'WAITING') {
+          safeAck(ack, { ok: false, error: 'Permainan sudah berlangsung.' });
+          return;
+        }
+        if (room.countdownSeconds !== null || room.settling) {
+          safeAck(ack, { ok: true });
+          return;
+        }
+        this.clearQuickMatchTimer(room);
+        if (room.members.length < 4) {
+          this.fillRemainingSeatsWithBots(room, 'medium');
+        }
+        this.beginRoomCountdown(room, () => this.startRoomGame(room));
+        safeAck(ack, { ok: true });
+      } catch (err) {
+        console.error('[RoomManager] room:start error:', err);
+        safeAck(ack, { ok: false, error: 'Gagal memulai permainan.' });
       }
-      const room = this.getUserRoom(user.id);
-      if (!room) {
-        ack?.({ ok: false, error: 'Kamu tidak berada di dalam room.' });
-        return;
-      }
-      if (room.hostId !== user.id) {
-        ack?.({ ok: false, error: 'Hanya host yang bisa memulai permainan.' });
-        return;
-      }
-      if (room.countdownSeconds !== null) {
-        ack?.({ ok: true });
-        return;
-      }
-      this.clearQuickMatchTimer(room);
-      if (room.members.length < 4) {
-        this.fillRemainingSeatsWithBots(room, 'medium');
-      }
-      this.beginRoomCountdown(room, () => this.startRoomGame(room));
-      ack?.({ ok: true });
     });
 
     socket.on('room:invite', async (payload, ack) => {
@@ -855,173 +1025,230 @@ export class RoomManager {
           timestamp: Date.now(),
         };
 
+        room.invitedUsers.set(targetId, Date.now() + INVITE_TTL_MS);
         for (const sid of targetSockets) {
           this.io.to(sid).emit('room:invited', invitePayload);
         }
-        ack?.({ ok: true });
+        safeAck(ack, { ok: true });
       } catch (err) {
         console.error('[RoomManager] room:invite error:', err);
-        ack?.({ ok: false, error: 'Failed to send invite.' });
+        safeAck(ack, { ok: false, error: 'Failed to send invite.' });
       }
     });
 
     socket.on('capsa:play', (payload, ack) => {
-      const room = this.getUserRoom(user.id);
-      if (!room || !room.engine) {
-        ack?.({ ok: false, error: 'Permainan belum aktif.' });
-        return;
-      }
-      if (room.processedActionIds.has(payload.actionId)) {
-        ack?.({ ok: true });
-        return;
-      }
-      if (payload.version !== room.engine.version) {
-        ack?.({ ok: false, error: 'State sudah berubah, silakan coba lagi.' });
-        return;
-      }
+      try {
+        const room = this.getUserRoom(user.id);
+        if (!room || !room.engine || room.settling) {
+          safeAck(ack, { ok: false, error: 'Permainan belum aktif.' });
+          return;
+        }
+        if (
+          !payload ||
+          typeof payload !== 'object' ||
+          typeof payload.actionId !== 'string' ||
+          !payload.actionId.trim() ||
+          payload.actionId.length > 64 ||
+          !Array.isArray(payload.cards)
+        ) {
+          safeAck(ack, { ok: false, error: 'Payload kartu tidak valid.' });
+          return;
+        }
+        const actionKey = `${user.id}:${payload.actionId}`;
+        if (room.processedActionIds.has(actionKey)) {
+          safeAck(ack, { ok: true });
+          return;
+        }
+        if (payload.version !== room.engine.version) {
+          safeAck(ack, { ok: false, error: 'State sudah berubah, silakan coba lagi.' });
+          return;
+        }
 
-      const res = applyCapsaPlay(room.engine, user.id, payload.cards as CardId[]);
-      if (!res.ok) {
-        ack?.({ ok: false, error: res.error });
-        return;
-      }
+        const res = applyCapsaPlay(room.engine, user.id, payload.cards as CardId[]);
+        if (!res.ok) {
+          safeAck(ack, { ok: false, error: res.error });
+          return;
+        }
 
-      room.processedActionIds.add(payload.actionId);
-      void this.afterEngineStep(room, res.state, res.tableReset, res.roundResult);
-      ack?.({ ok: true });
+        room.processedActionIds.add(actionKey);
+        void this.afterEngineStep(room, res.state, res.tableReset, res.roundResult);
+        safeAck(ack, { ok: true });
+      } catch (err) {
+        console.error('[RoomManager] capsa:play error:', err);
+        safeAck(ack, { ok: false, error: 'Gagal memproses kartu.' });
+      }
     });
 
     socket.on('capsa:pass', (payload, ack) => {
-      const room = this.getUserRoom(user.id);
-      if (!room || !room.engine) {
-        ack?.({ ok: false, error: 'Permainan belum aktif.' });
-        return;
-      }
-      if (room.processedActionIds.has(payload.actionId)) {
-        ack?.({ ok: true });
-        return;
-      }
-      if (payload.version !== room.engine.version) {
-        ack?.({ ok: false, error: 'State sudah berubah, silakan coba lagi.' });
-        return;
-      }
+      try {
+        const room = this.getUserRoom(user.id);
+        if (!room || !room.engine || room.settling) {
+          safeAck(ack, { ok: false, error: 'Permainan belum aktif.' });
+          return;
+        }
+        if (
+          !payload ||
+          typeof payload !== 'object' ||
+          typeof payload.actionId !== 'string' ||
+          !payload.actionId.trim() ||
+          payload.actionId.length > 64
+        ) {
+          safeAck(ack, { ok: false, error: 'Payload tidak valid.' });
+          return;
+        }
+        const actionKey = `${user.id}:${payload.actionId}`;
+        if (room.processedActionIds.has(actionKey)) {
+          safeAck(ack, { ok: true });
+          return;
+        }
+        if (payload.version !== room.engine.version) {
+          safeAck(ack, { ok: false, error: 'State sudah berubah, silakan coba lagi.' });
+          return;
+        }
 
-      const res = applyCapsaPass(room.engine, user.id);
-      if (!res.ok) {
-        ack?.({ ok: false, error: res.error });
-        return;
-      }
+        const res = applyCapsaPass(room.engine, user.id);
+        if (!res.ok) {
+          safeAck(ack, { ok: false, error: res.error });
+          return;
+        }
 
-      room.processedActionIds.add(payload.actionId);
-      void this.afterEngineStep(room, res.state, res.tableReset, res.roundResult);
-      ack?.({ ok: true });
+        room.processedActionIds.add(actionKey);
+        void this.afterEngineStep(room, res.state, res.tableReset, res.roundResult);
+        safeAck(ack, { ok: true });
+      } catch (err) {
+        console.error('[RoomManager] capsa:pass error:', err);
+        safeAck(ack, { ok: false, error: 'Gagal memproses pass.' });
+      }
     });
 
     socket.on('capsa:show_cards', (payload, ack) => {
-      const room = this.getUserRoom(user.id);
-      if (!room || !room.engine || room.engine.phase !== 'PLAYING') {
-        ack?.({ ok: false, error: 'Show kartu hanya bisa dilakukan saat ronde berlangsung.' });
-        return;
+      try {
+        const room = this.getUserRoom(user.id);
+        if (!room || !room.engine || room.engine.phase !== 'PLAYING' || room.settling) {
+          safeAck(ack, { ok: false, error: 'Show kartu hanya bisa dilakukan saat ronde berlangsung.' });
+          return;
+        }
+        if (!payload || typeof payload !== 'object' || typeof payload.category !== 'string') {
+          safeAck(ack, { ok: false, error: 'Kategori show kartu tidak valid.' });
+          return;
+        }
+
+        const seat = room.engine.seats.find((s) => s.playerId === user.id);
+        if (!seat) {
+          safeAck(ack, { ok: false, error: 'Kamu tidak duduk di meja ini.' });
+          return;
+        }
+
+        const showKey = `${room.engine.roundNumber}:${user.id}:${payload.category}`;
+        if (room.shownThisRound.has(showKey)) {
+          safeAck(ack, { ok: false, error: 'Kartu spesial ini sudah pernah ditampilkan di ronde ini.' });
+          return;
+        }
+
+        const highlights = detectShowableHighlights(seat.hand);
+        const match = highlights.find((h) => h.category === payload.category);
+        if (!match) {
+          safeAck(ack, { ok: false, error: 'Kamu tidak memiliki kombinasi kartu spesial tersebut.' });
+          return;
+        }
+
+        room.shownThisRound.add(showKey);
+        const eventData: CardsShownEventData = {
+          seatIndex: seat.seatIndex,
+          playerId: seat.playerId,
+          displayName: seat.displayName,
+          category: match.category,
+          cards: match.cards,
+          multiplier: 1,
+          timestamp: Date.now(),
+        };
+
+        this.io.to(room.roomId).emit('room:event', {
+          name: 'cards_shown',
+          data: eventData,
+        });
+        safeAck(ack, { ok: true });
+      } catch (err) {
+        console.error('[RoomManager] capsa:show_cards error:', err);
+        safeAck(ack, { ok: false, error: 'Gagal menampilkan kartu.' });
       }
-
-      const seat = room.engine.seats.find((s) => s.playerId === user.id);
-      if (!seat) {
-        ack?.({ ok: false, error: 'Kamu tidak duduk di meja ini.' });
-        return;
-      }
-
-      const showKey = `${room.engine.roundNumber}:${user.id}:${payload.category}`;
-      if (room.shownThisRound.has(showKey)) {
-        ack?.({ ok: false, error: 'Kartu spesial ini sudah pernah ditampilkan di ronde ini.' });
-        return;
-      }
-
-      const highlights = detectShowableHighlights(seat.hand);
-      const match = highlights.find((h) => h.category === payload.category);
-      if (!match) {
-        ack?.({ ok: false, error: 'Kamu tidak memiliki kombinasi kartu spesial tersebut.' });
-        return;
-      }
-
-      room.shownThisRound.add(showKey);
-      const eventData: CardsShownEventData = {
-        seatIndex: seat.seatIndex,
-        playerId: seat.playerId,
-        displayName: seat.displayName,
-        category: match.category,
-        cards: match.cards,
-        multiplier: 1,
-        timestamp: Date.now(),
-      };
-
-      this.io.to(room.roomId).emit('room:event', {
-        name: 'cards_shown',
-        data: eventData,
-      });
-      ack?.({ ok: true });
     });
 
     socket.on('capsa:pre_play_decision', (payload, ack) => {
-      const room = this.getUserRoom(user.id);
-      if (!room || !room.engine || room.engine.phase !== 'PRE_PLAY_SHOW') {
-        ack?.({ ok: false, error: 'Fase pilihan Show Kartu tidak sedang aktif.' });
-        return;
-      }
+      try {
+        const room = this.getUserRoom(user.id);
+        if (!room || !room.engine || room.engine.phase !== 'PRE_PLAY_SHOW' || room.settling) {
+          safeAck(ack, { ok: false, error: 'Fase pilihan Show Kartu tidak sedang aktif.' });
+          return;
+        }
+        if (!payload || typeof payload !== 'object') {
+          safeAck(ack, { ok: false, error: 'Payload tidak valid.' });
+          return;
+        }
 
-      const res = submitPrePlayShowDecision(
-        room.engine,
-        user.id,
-        Boolean(payload.show),
-        payload.category,
-      );
-      if (!res.ok) {
-        ack?.({ ok: false, error: res.error });
-        return;
-      }
+        const res = submitPrePlayShowDecision(
+          room.engine,
+          user.id,
+          Boolean(payload.show),
+          payload.category,
+        );
+        if (!res.ok) {
+          safeAck(ack, { ok: false, error: res.error });
+          return;
+        }
 
-      room.engine = res.state;
-      if (res.shownRecord) {
-        this.io.to(room.roomId).emit('room:event', {
-          name: 'cards_shown',
-          data: {
-            ...res.shownRecord,
-            timestamp: Date.now(),
-          } satisfies CardsShownEventData,
-        });
-      }
+        room.engine = res.state;
+        if (res.shownRecord) {
+          this.io.to(room.roomId).emit('room:event', {
+            name: 'cards_shown',
+            data: {
+              ...res.shownRecord,
+              timestamp: Date.now(),
+            } satisfies CardsShownEventData,
+          });
+        }
 
-      if (res.transitionedToPlaying) {
-        this.clearPrePlayTimers(room);
-        this.scheduleNextAction(room);
-      }
+        if (res.transitionedToPlaying) {
+          this.clearPrePlayTimers(room);
+          this.scheduleNextAction(room);
+        }
 
-      this.broadcastRoomState(room);
-      ack?.({ ok: true });
+        this.broadcastRoomState(room);
+        safeAck(ack, { ok: true });
+      } catch (err) {
+        console.error('[RoomManager] capsa:pre_play_decision error:', err);
+        safeAck(ack, { ok: false, error: 'Gagal memproses pilihan Show Kartu.' });
+      }
     });
 
     socket.on('capsa:next_round', async (ack) => {
+      const room = this.getUserRoom(user.id);
+      if (!room || !room.engine) {
+        safeAck(ack, { ok: false, error: 'Room tidak ditemukan.' });
+        return;
+      }
+      if (!room.members.some((m) => m.playerId === user.id && (!m.isBot || m.autopilot))) {
+        safeAck(ack, { ok: false, error: 'Hanya pemain di meja yang bisa melanjutkan ronde.' });
+        return;
+      }
+      if (room.engine.phase !== 'ROUND_END') {
+        safeAck(ack, { ok: false, error: 'Ronde belum selesai.' });
+        return;
+      }
+      if (room.settling || room.transitioningRound || room.countdownSeconds !== null) {
+        safeAck(ack, { ok: true });
+        return;
+      }
+      room.transitioningRound = true;
       try {
-        const room = this.getUserRoom(user.id);
-        if (!room || !room.engine) {
-          ack?.({ ok: false, error: 'Room tidak ditemukan.' });
-          return;
-        }
-        if (room.engine.phase !== 'ROUND_END') {
-          ack?.({ ok: false, error: 'Ronde belum selesai.' });
-          return;
-        }
-        if (room.countdownSeconds !== null) {
-          ack?.({ ok: true });
-          return;
-        }
-
-        // Promote any waiting players into open or bot seats before dealing next round!
+        // Drop abandoned human-converted bots before promoting waiters and syncing chips.
+        room.members = room.members.filter((m) => !(m.originallyHuman && m.isBot && !m.autopilot));
         await this.promoteWaitingPlayers(room);
+        if (!this.rooms.has(room.roomId)) return;
 
-        // Sync latest user chips & evict any human who somehow has 0 chips before dealing
         const survivingMembers: RoomMember[] = [];
         for (const member of room.members) {
-          if (member.isBot && !member.autopilot) {
+          if (!member.originallyHuman) {
             if (member.chips > 0) survivingMembers.push(member);
             continue;
           }
@@ -1038,6 +1265,7 @@ export class RoomManager {
           }
           survivingMembers.push(member);
         }
+        if (!this.rooms.has(room.roomId)) return;
         room.members = survivingMembers;
 
         if (room.members.length < 4) {
@@ -1046,19 +1274,17 @@ export class RoomManager {
               room.members.find((m) => m.isBot && m.botDifficulty)?.botDifficulty ?? 'medium';
             this.fillRemainingSeatsWithBots(room, existingBotDiff);
           } else {
-            // Private room with < 4 players after bankruptcy exit -> return to WAITING so host can invite or fill bots
             room.engine = null;
             this.broadcastRoomState(room);
             this.io.to(room.roomId).emit('error:notice', {
               message:
                 'Pemain yang bangkrut telah keluar dari meja. Undang pemain baru atau klik Isi Bot untuk lanjut.',
             });
-            ack?.({ ok: true });
+            safeAck(ack, { ok: true });
             return;
           }
         }
 
-        // Rebuild engine cleanly from current room.members (so bankrupt seats are completely gone)
         const prevRoundNo = room.engine.roundNumber;
         const prevWinnerId = room.engine.lastResult?.winnerId ?? null;
         const prevResult = room.engine.lastResult;
@@ -1086,138 +1312,198 @@ export class RoomManager {
 
         this.beginRoomCountdown(room, () => {
           if (!room.engine) return;
+          room.processedActionIds.clear();
           const nextState = startCapsaRound(room.engine);
           room.shownThisRound.clear();
           void this.afterEngineStep(room, nextState, false, nextState.lastResult ?? undefined);
         });
-        ack?.({ ok: true });
+        safeAck(ack, { ok: true });
       } catch (err) {
         console.error('[RoomManager] capsa:next_round error:', err);
-        ack?.({ ok: false, error: 'Gagal memulai ronde berikutnya.' });
+        safeAck(ack, { ok: false, error: 'Gagal memulai ronde berikutnya.' });
+      } finally {
+        room.transitioningRound = false;
       }
     });
 
-    // Texas Hold'em gameplay events
     socket.on('holdem:action', (payload, ack) => {
-      this.holdem.handleAction(user.id, payload, ack);
+      try {
+        if (!payload || typeof payload !== 'object') {
+          safeAck(ack, { ok: false, error: 'Invalid action payload.' });
+          return;
+        }
+        this.holdem.handleAction(user.id, payload, (res) => safeAck(ack, res));
+      } catch (err) {
+        console.error('[RoomManager] holdem:action error:', err);
+        safeAck(ack, { ok: false, error: 'Failed to process action.' });
+      }
     });
 
     socket.on('holdem:next_hand', (ack) => {
-      void this.holdem.handleNextHand(user.id, ack);
+      void this.holdem
+        .handleNextHand(user.id, (res) => safeAck(ack, res))
+        .catch((err) => {
+          console.error('[RoomManager] holdem:next_hand error:', err);
+          safeAck(ack, { ok: false, error: 'Failed to deal next hand.' });
+        });
     });
 
     socket.on('holdem:sit_out', (payload, ack) => {
-      this.holdem.handleSitOut(user.id, Boolean(payload?.sitOut), ack);
+      try {
+        this.holdem.handleSitOut(user.id, Boolean(payload?.sitOut), (res) => safeAck(ack, res));
+      } catch (err) {
+        console.error('[RoomManager] holdem:sit_out error:', err);
+        safeAck(ack, { ok: false, error: 'Failed to update sit-out status.' });
+      }
     });
 
     socket.on('holdem:top_up', (payload, ack) => {
-      void this.holdem.handleTopUp(user.id, Number(payload?.amount ?? 0), ack);
+      void this.holdem
+        .handleTopUp(user.id, Number(payload?.amount ?? 0), (res) => safeAck(ack, res))
+        .catch((err) => {
+          console.error('[RoomManager] holdem:top_up error:', err);
+          safeAck(ack, { ok: false, error: 'Failed to top up stack.' });
+        });
     });
 
     socket.on('holdem:use_timebank', (ack) => {
-      this.holdem.handleUseTimeBank(user.id, ack);
+      try {
+        this.holdem.handleUseTimeBank(user.id, (res) => safeAck(ack, res));
+      } catch (err) {
+        console.error('[RoomManager] holdem:use_timebank error:', err);
+        safeAck(ack, { ok: false, error: 'Failed to activate time bank.' });
+      }
     });
 
     socket.on('chat:send', (payload, ack) => {
-      const capsaRoom = this.getUserRoom(user.id);
-      const holdemRoom = capsaRoom ? null : this.holdem.getUserRoom(user.id);
-      const roomId = capsaRoom?.roomId ?? holdemRoom?.roomId;
-      if (!roomId) {
-        ack?.({ ok: false, error: 'Tidak berada di meja.' });
-        return;
-      }
-      const cleaned = sanitizeChat(payload.text);
-      if (!cleaned) {
-        ack?.({ ok: false, error: 'Pesan kosong.' });
-        return;
-      }
+      try {
+        const capsaRoom = this.getUserRoom(user.id);
+        const holdemRoom = capsaRoom ? null : this.holdem.getUserRoom(user.id);
+        const roomId = capsaRoom?.roomId ?? holdemRoom?.roomId;
+        if (!roomId) {
+          safeAck(ack, { ok: false, error: 'Tidak berada di meja.' });
+          return;
+        }
+        if (!payload || typeof payload !== 'object' || typeof payload.text !== 'string') {
+          safeAck(ack, { ok: false, error: 'Pesan tidak valid.' });
+          return;
+        }
+        const now = Date.now();
+        if (now - (this.lastChatAt.get(user.id) ?? 0) < CHAT_COOLDOWN_MS) {
+          safeAck(ack, { ok: false, error: 'Terlalu cepat mengirim pesan.' });
+          return;
+        }
+        this.lastChatAt.set(user.id, now);
+        const cleaned = sanitizeChat(payload.text);
+        if (!cleaned) {
+          safeAck(ack, { ok: false, error: 'Pesan kosong.' });
+          return;
+        }
 
-      const senderName =
-        (capsaRoom
-          ? (
-              capsaRoom.members.find((m) => m.playerId === user.id) ??
-              capsaRoom.waitingQueue.find((m) => m.playerId === user.id)
-            )?.displayName
-          : this.holdem.getChatSenderName(roomId, user.id)) ?? user.displayName;
-      const msg: ChatMessage = {
-        id: crypto.randomUUID(),
-        roomId,
-        senderId: user.id,
-        senderName,
-        text: cleaned,
-        isReaction: Boolean(payload.isReaction),
-        timestamp: Date.now(),
-      };
-      this.io.to(roomId).emit('chat:message', msg);
-      ack?.({ ok: true });
+        const senderName =
+          (capsaRoom
+            ? (
+                capsaRoom.members.find((m) => m.playerId === user.id) ??
+                capsaRoom.waitingQueue.find((m) => m.playerId === user.id)
+              )?.displayName
+            : this.holdem.getChatSenderName(roomId, user.id)) ?? user.displayName;
+        const msg: ChatMessage = {
+          id: crypto.randomUUID(),
+          roomId,
+          senderId: user.id,
+          senderName,
+          text: cleaned,
+          isReaction: Boolean(payload.isReaction),
+          timestamp: now,
+        };
+        this.io.to(roomId).emit('chat:message', msg);
+        safeAck(ack, { ok: true });
+      } catch (err) {
+        console.error('[RoomManager] chat:send error:', err);
+        safeAck(ack, { ok: false, error: 'Gagal mengirim pesan.' });
+      }
     });
 
     socket.on('table:throw', (payload, ack) => {
-      const capsaRoom = this.getUserRoom(user.id);
-      const holdemRoom = capsaRoom ? null : this.holdem.getUserRoom(user.id);
-      const roomId = capsaRoom?.roomId ?? holdemRoom?.roomId;
-      if (!roomId) {
-        ack?.({ ok: false, error: 'Tidak berada di meja.' });
-        return;
+      try {
+        const capsaRoom = this.getUserRoom(user.id);
+        const holdemRoom = capsaRoom ? null : this.holdem.getUserRoom(user.id);
+        const roomId = capsaRoom?.roomId ?? holdemRoom?.roomId;
+        if (!roomId) {
+          safeAck(ack, { ok: false, error: 'Tidak berada di meja.' });
+          return;
+        }
+        if (!payload || typeof payload !== 'object') {
+          safeAck(ack, { ok: false, error: 'Payload tidak valid.' });
+          return;
+        }
+
+        const item = payload.item;
+        if (!VALID_THROW_ITEMS.has(item)) {
+          safeAck(ack, { ok: false, error: 'Item lemparan tidak valid.' });
+          return;
+        }
+
+        const targetId = typeof payload.targetId === 'string' ? payload.targetId.trim() : '';
+        if (!targetId || targetId === user.id) {
+          safeAck(ack, { ok: false, error: 'Pilih pemain lain untuk dilempar.' });
+          return;
+        }
+
+        const targetExists = capsaRoom
+          ? capsaRoom.members.some((m) => m.playerId === targetId) ||
+            (capsaRoom.engine?.seats.some((s) => s.playerId === targetId) ?? false)
+          : holdemRoom
+            ? holdemRoom.members.some((m) => m.playerId === targetId) ||
+              (holdemRoom.engine?.seats.some((s) => s.playerId === targetId) ?? false)
+            : false;
+
+        if (!targetExists) {
+          safeAck(ack, { ok: false, error: 'Pemain target tidak berada di meja ini.' });
+          return;
+        }
+
+        const now = Date.now();
+        const last = this.lastThrowAt.get(user.id) ?? 0;
+        if (now - last < THROW_COOLDOWN_MS) {
+          safeAck(ack, { ok: false, error: 'Tunggu sebentar sebelum melempar lagi.' });
+          return;
+        }
+        this.lastThrowAt.set(user.id, now);
+
+        const senderName =
+          (capsaRoom
+            ? (
+                capsaRoom.members.find((m) => m.playerId === user.id) ??
+                capsaRoom.waitingQueue.find((m) => m.playerId === user.id)
+              )?.displayName
+            : this.holdem.getChatSenderName(roomId, user.id)) ?? user.displayName;
+
+        const ev: TableThrowEvent = {
+          id: crypto.randomUUID(),
+          roomId,
+          senderId: user.id,
+          senderName,
+          targetId,
+          item,
+          timestamp: now,
+        };
+        this.io.to(roomId).emit('table:thrown', ev);
+        safeAck(ack, { ok: true });
+      } catch (err) {
+        console.error('[RoomManager] table:throw error:', err);
+        safeAck(ack, { ok: false, error: 'Gagal melempar item.' });
       }
-
-      const item = payload?.item;
-      if (!VALID_THROW_ITEMS.has(item)) {
-        ack?.({ ok: false, error: 'Item lemparan tidak valid.' });
-        return;
-      }
-
-      const targetId = typeof payload?.targetId === 'string' ? payload.targetId.trim() : '';
-      if (!targetId || targetId === user.id) {
-        ack?.({ ok: false, error: 'Pilih pemain lain untuk dilempar.' });
-        return;
-      }
-
-      const targetExists = capsaRoom
-        ? capsaRoom.members.some((m) => m.playerId === targetId) ||
-          (capsaRoom.engine?.seats.some((s) => s.playerId === targetId) ?? false)
-        : holdemRoom
-          ? holdemRoom.members.some((m) => m.playerId === targetId) ||
-            (holdemRoom.engine?.seats.some((s) => s.playerId === targetId) ?? false)
-          : false;
-
-      if (!targetExists) {
-        ack?.({ ok: false, error: 'Pemain target tidak berada di meja ini.' });
-        return;
-      }
-
-      const now = Date.now();
-      const last = this.lastThrowAt.get(user.id) ?? 0;
-      if (now - last < THROW_COOLDOWN_MS) {
-        ack?.({ ok: false, error: 'Tunggu sebentar sebelum melempar lagi.' });
-        return;
-      }
-      this.lastThrowAt.set(user.id, now);
-
-      const senderName =
-        (capsaRoom
-          ? (
-              capsaRoom.members.find((m) => m.playerId === user.id) ??
-              capsaRoom.waitingQueue.find((m) => m.playerId === user.id)
-            )?.displayName
-          : this.holdem.getChatSenderName(roomId, user.id)) ?? user.displayName;
-
-      const ev: TableThrowEvent = {
-        id: crypto.randomUUID(),
-        roomId,
-        senderId: user.id,
-        senderName,
-        targetId,
-        item,
-        timestamp: now,
-      };
-      this.io.to(roomId).emit('table:thrown', ev);
-      ack?.({ ok: true });
     });
 
     socket.on('room:leave', (ack) => {
-      this.leaveCurrentRoom(socket, user.id);
-      ack?.({ ok: true });
+      try {
+        this.leaveCurrentRoom(socket, user.id);
+        safeAck(ack, { ok: true });
+      } catch (err) {
+        console.error('[RoomManager] room:leave error:', err);
+        safeAck(ack, { ok: false, error: 'Gagal keluar meja.' });
+      }
     });
 
     socket.on('disconnect', () => {
@@ -1271,8 +1557,6 @@ export class RoomManager {
         if (!stillInRoom.engine || stillInRoom.engine.phase === 'WAITING') {
           this.removeMemberFromRoom(stillInRoom, user.id);
         } else {
-          // Convert seat to temporary bot autopilot so the table never stalls;
-          // human remains mapped in userRoomMap and can reclaim their seat anytime while room is alive.
           member.autopilot = true;
           member.isBot = true;
           member.botDifficulty = 'medium';
@@ -1315,6 +1599,7 @@ export class RoomManager {
         playerId: `bot_${crypto.randomUUID().slice(0, 6)}`,
         displayName: profile.name,
         avatar: profile.avatar,
+        originallyHuman: false,
         isBot: true,
         botDifficulty: difficulty,
         chips: botStartingChips,
@@ -1358,6 +1643,7 @@ export class RoomManager {
   }
 
   private startRoomGame(room: CapsaRoom): void {
+    room.processedActionIds.clear();
     const players: CapsaPlayerInput[] = room.members.slice(0, 4).map((m) => ({
       playerId: m.playerId,
       username: m.username,
@@ -1384,7 +1670,6 @@ export class RoomManager {
     this.clearRoomTimers(room);
     room.engine = nextState;
 
-    // Sync member chip counts
     for (const seat of nextState.seats) {
       const member = room.members.find((m) => m.playerId === seat.playerId);
       if (member) member.chips = seat.chips;
@@ -1395,8 +1680,11 @@ export class RoomManager {
     }
 
     if (roundResult) {
-      const humanCount = room.members.filter((m) => !m.isBot || m.autopilot).length;
-      const isMultiplayer = humanCount >= 2;
+      // Snapshot human-owned seats before any await so mid-settlement leaves cannot dodge DB writes.
+      const humanMemberIds = new Set(
+        room.members.filter((m) => m.originallyHuman).map((m) => m.playerId),
+      );
+      const isMultiplayer = humanMemberIds.size >= 2 && room.mode !== 'bot';
       const bankruptRecords: Array<{
         playerId: string;
         displayName: string;
@@ -1404,59 +1692,72 @@ export class RoomManager {
         claimAmount: number;
       }> = [];
 
-      for (const s of roundResult.settlements) {
-        const seat = nextState.seats[s.seatIndex];
-        const member = seat ? room.members.find((m) => m.playerId === seat.playerId) : undefined;
-        if (!seat) continue;
+      room.settling = true;
+      try {
+        for (const s of roundResult.settlements) {
+          const seat = nextState.seats[s.seatIndex];
+          if (!seat) continue;
+          const member = room.members.find((m) => m.playerId === seat.playerId);
+          const isHumanOwned = humanMemberIds.has(seat.playerId);
 
-        const wentBankrupt = Boolean(
-          s.isBankrupt || (s.seatIndex !== roundResult.winnerSeat && s.newChips <= 0),
-        );
+          if (isHumanOwned) {
+            let finalChips = s.newChips;
+            let claimAmount = 0;
+            try {
+              const rec = await this.db.recordCapsaRound(seat.playerId, {
+                isMultiplayer,
+                won: s.seatIndex === roundResult.winnerSeat,
+                isInstantWin: Boolean(roundResult.instantWinType),
+                chipDelta: s.chipDelta,
+              });
+              if (rec) {
+                finalChips = rec.user.chips;
+                claimAmount = rec.user.bankruptcyClaimAmount ?? 0;
+                seat.chips = rec.user.chips;
+                if (member) member.chips = rec.user.chips;
+                const sids = this.userSockets.get(seat.playerId);
+                if (sids) {
+                  for (const sid of sids) {
+                    this.io.to(sid).emit('wallet:updated', {
+                      chips: rec.user.chips,
+                      bankruptcyClaimAmount: claimAmount,
+                      xp: rec.user.xp,
+                      level: rec.user.level,
+                      xpDelta: rec.xpEarned,
+                      leveledUp: rec.leveledUp,
+                      notice: rec.leveledUp
+                        ? `LEVEL UP! You reached Lv.${rec.user.level} (+${rec.xpEarned} EXP)`
+                        : undefined,
+                    });
+                  }
+                }
+              }
+            } catch (err) {
+              console.error('[RoomManager] recordCapsaRound error:', err);
+            }
 
-        if (!seat.isBot || member?.autopilot) {
-          try {
-            const rec = await this.db.recordCapsaRound(seat.playerId, {
-              isMultiplayer,
-              won: s.seatIndex === roundResult.winnerSeat,
-              isInstantWin: Boolean(roundResult.instantWinType),
-              chipDelta: s.chipDelta,
-              newChips: s.newChips,
-            });
-            if (rec && member?.socketId) {
-              this.io.to(member.socketId).emit('wallet:updated', {
-                chips: rec.user.chips,
-                bankruptcyClaimAmount: rec.user.bankruptcyClaimAmount ?? 0,
-                xp: rec.user.xp,
-                level: rec.user.level,
-                xpDelta: rec.xpEarned,
-                leveledUp: rec.leveledUp,
-                notice: rec.leveledUp
-                  ? `LEVEL UP! You reached Lv.${rec.user.level} (+${rec.xpEarned} EXP)`
-                  : undefined,
+            if (s.seatIndex !== roundResult.winnerSeat && finalChips <= 0) {
+              bankruptRecords.push({
+                playerId: seat.playerId,
+                displayName: seat.displayName,
+                isBot: false,
+                claimAmount,
               });
             }
-          } catch (err) {
-            console.error('[RoomManager] recordCapsaRound error:', err);
-          }
-
-          if (wentBankrupt) {
+          } else if (s.isBankrupt || (s.seatIndex !== roundResult.winnerSeat && s.newChips <= 0)) {
             bankruptRecords.push({
               playerId: seat.playerId,
               displayName: seat.displayName,
-              isBot: false,
-              claimAmount: BANKRUPTCY_CLAIM_AMOUNT,
+              isBot: true,
+              claimAmount: 0,
             });
           }
-        } else if (wentBankrupt) {
-          bankruptRecords.push({
-            playerId: seat.playerId,
-            displayName: seat.displayName,
-            isBot: true,
-            claimAmount: 0,
-          });
         }
+      } finally {
+        room.settling = false;
       }
 
+      if (!this.rooms.has(room.roomId)) return;
       this.broadcastRoomState(room);
       this.io.to(room.roomId).emit('room:event', {
         name: 'round_result',
@@ -1464,7 +1765,6 @@ export class RoomManager {
       });
 
       if (bankruptRecords.length > 0) {
-        // Emit bankruptcy notice BEFORE evicting sockets so both bankrupt players and tablemates receive it
         this.io.to(room.roomId).emit('room:event', {
           name: 'player_bankrupt',
           data: {
@@ -1499,7 +1799,6 @@ export class RoomManager {
     const timeoutMs = room.config.prePlayShowTimeoutMs;
     room.prePlayShowDeadline = Date.now() + timeoutMs;
 
-    // Schedule bot Show Off decisions naturally
     for (const seatIdx of engine.pendingShowSeats) {
       const seat = engine.seats[seatIdx];
       if (!seat || !seat.isBot) continue;
@@ -1549,7 +1848,6 @@ export class RoomManager {
       room.botShowTimers.push(timer);
     }
 
-    // Hard deadline so undecided humans automatically skip and the match begins
     room.prePlayShowTimer = setTimeout(() => {
       if (!room.engine || room.engine.phase !== 'PRE_PLAY_SHOW') return;
       room.engine = finalizePrePlayShow(room.engine);
@@ -1589,7 +1887,6 @@ export class RoomManager {
 
     if (activeSeat.isBot) {
       room.turnDeadline = null;
-      // Extra breathing room on the very first turn of a round so the dealing animation finishes cleanly
       const initialDealBuffer = engine.playHistory.length === 0 ? 1500 : 0;
       const delayMs = initialDealBuffer + 1150 + crypto.randomInt(0, 1250);
       room.botTimer = setTimeout(() => {
@@ -1618,7 +1915,6 @@ export class RoomManager {
         const seatNow = room.engine.seats[room.engine.currentTurnSeat];
         if (!seatNow || seatNow.playerId !== activeSeat.playerId) return;
 
-        // Auto-pass if possible; otherwise auto-play lowest legal combo
         if (room.engine.tablePlay !== null) {
           const res = applyCapsaPass(room.engine, seatNow.playerId);
           if (res.ok) {
@@ -1785,6 +2081,12 @@ export class RoomManager {
       return;
     }
     socket.leave(roomId);
+    const sids = this.userSockets.get(userId);
+    if (sids) {
+      for (const sid of sids) {
+        this.io.sockets.sockets.get(sid)?.leave(roomId);
+      }
+    }
     const room = this.rooms.get(roomId);
     if (!room) {
       this.userRoomMap.delete(userId);
@@ -1879,6 +2181,42 @@ export class RoomManager {
     );
 
     if (remainingSeatedHumans.length === 0 && room.waitingQueue.length === 0) {
+      // Settle abandonment penalty if leaving an active Capsa round against bots.
+      if (
+        member?.originallyHuman &&
+        room.engine &&
+        (room.engine.phase === 'PLAYING' || room.engine.phase === 'PRE_PLAY_SHOW')
+      ) {
+        const seat = room.engine.seats.find((s) => s.playerId === userId);
+        if (seat && seat.hand.length > 0) {
+          const remaining = seat.hand.length;
+          const cardMult = remaining === 13 ? 3 : remaining >= 10 ? 2 : 1;
+          const showedOff = room.engine.showOffs.some((so) => so.seatIndex === seat.seatIndex);
+          const showMult = showedOff ? 2 : 1;
+          const forfeit = Math.min(
+            Math.max(0, seat.chips),
+            remaining * room.config.baseStake * cardMult * showMult,
+          );
+          if (forfeit > 0) {
+            void this.db
+              .recordCapsaRound(userId, {
+                isMultiplayer: false,
+                won: false,
+                chipDelta: -forfeit,
+              })
+              .then((rec) => {
+                if (rec) {
+                  this.notifyWalletUpdated(
+                    userId,
+                    rec.user.chips,
+                    `Keluar saat ronde aktif: penalti -${forfeit.toLocaleString()} chip.`,
+                  );
+                }
+              })
+              .catch((err) => console.error('[RoomManager] capsa abandon forfeit error:', err));
+          }
+        }
+      }
       this.clearRoomTimers(room);
       if (room.inviteCode) this.inviteIndex.delete(room.inviteCode);
       this.rooms.delete(room.roomId);
@@ -1887,7 +2225,7 @@ export class RoomManager {
 
     const nextHostId = remainingSeatedHumans[0]?.playerId ?? room.waitingQueue[0]?.playerId;
 
-    if (!room.engine || room.engine.phase === 'WAITING') {
+    if (!room.engine || room.engine.phase === 'WAITING' || room.engine.phase === 'ROUND_END') {
       room.members = room.members.filter((m) => m.playerId !== userId);
       if (room.waitingQueue.length > 0 && room.members.length < 4) {
         const promoted = room.waitingQueue.shift()!;
@@ -1911,7 +2249,19 @@ export class RoomManager {
       if (room.hostId === userId && nextHostId) {
         room.hostId = nextHostId;
       }
-      this.scheduleNextAction(room);
+
+      if (room.engine.phase === 'PRE_PLAY_SHOW') {
+        const skipRes = submitPrePlayShowDecision(room.engine, userId, false);
+        if (skipRes.ok) {
+          room.engine = skipRes.state;
+          if (skipRes.transitionedToPlaying) {
+            this.clearPrePlayTimers(room);
+            this.scheduleNextAction(room);
+          }
+        }
+      } else if (seat && room.engine.currentTurnSeat === seat.seatIndex) {
+        this.scheduleNextAction(room);
+      }
       this.broadcastRoomState(room);
     }
 
@@ -1982,7 +2332,6 @@ export class RoomManager {
       return;
     }
     if (room.idleCleanupTimer) return;
-    // Keep abandoned room alive for 3 minutes so disconnected players can still reclaim, then clean up
     room.idleCleanupTimer = setTimeout(() => {
       room.idleCleanupTimer = undefined;
       const liveRoom = this.rooms.get(room.roomId);

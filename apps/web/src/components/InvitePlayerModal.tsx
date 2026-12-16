@@ -1,3 +1,4 @@
+// coded by : arxenovasocial.com
 import { useCallback, useEffect, useState } from 'react';
 import { createPortal } from 'react-dom';
 import type { InviteCandidate } from '@arxenova/engine';
@@ -153,7 +154,6 @@ export function InvitePlayerModal({
           compact ? 'p-3.5 space-y-2' : 'p-5 space-y-3.5'
         }`}
       >
-        {/* Header */}
         <div className="flex items-center justify-between gap-2 shrink-0">
           <div className="min-w-0">
             <h2
@@ -201,7 +201,6 @@ export function InvitePlayerModal({
           </div>
         </div>
 
-        {/* Shareable Room Link Bar (WhatsApp / Discord) */}
         <div className="rounded-2xl bg-[#242e42]/75 border border-white/12 px-3 py-2 flex items-center justify-between gap-2 shrink-0">
           <div className="min-w-0">
             <p className="text-[10px] font-bold uppercase tracking-wider text-[#98f0e0]">
@@ -229,7 +228,6 @@ export function InvitePlayerModal({
           </div>
         </div>
 
-        {/* Tabs + Search */}
         <div className="flex items-center justify-between gap-2 flex-wrap shrink-0">
           <div className="inline-flex items-center rounded-full bg-[#242e42]/80 border border-white/15 p-0.5">
             <button
@@ -276,7 +274,6 @@ export function InvitePlayerModal({
           </div>
         </div>
 
-        {/* List */}
         <div className="flex-1 min-h-0 overflow-y-auto no-scrollbar space-y-1.5 pr-0.5">
           {loading ? (
             <p className="text-xs text-white/65 text-center py-6">

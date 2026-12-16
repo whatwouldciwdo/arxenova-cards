@@ -1,3 +1,4 @@
+// coded by : arxenovasocial.com
 import { KeyboardEvent, ReactNode, useCallback, useLayoutEffect, useRef, useState } from 'react';
 
 export interface SlidingTabItem<T extends string> {
@@ -15,10 +16,6 @@ interface SlidingTabsProps<T extends string> {
   ariaLabel?: string;
 }
 
-/**
- * Segmented tab control with a GPU-accelerated sliding indicator pill
- * and automatic forward/backward direction reporting for panel animations.
- */
 export function SlidingTabs<T extends string>({
   items,
   value,
@@ -100,7 +97,6 @@ export function SlidingTabs<T extends string>({
       aria-label={ariaLabel}
       className="relative inline-flex items-center self-start rounded-full bg-[#242e42]/80 border border-white/15 p-0.5 shrink-0"
     >
-      {/* Smooth sliding active thumb */}
       {thumb.width > 0 && (
         <span
           aria-hidden="true"

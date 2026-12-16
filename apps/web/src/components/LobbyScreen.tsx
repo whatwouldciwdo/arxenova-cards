@@ -1,3 +1,4 @@
+// coded by : arxenovasocial.com
 import { useCallback, useEffect, useState } from 'react';
 import {
   BotDifficulty,
@@ -129,7 +130,6 @@ export function LobbyScreen() {
   const [friendsModalTab, setFriendsModalTab] = useState<'search' | 'friends' | null>(null);
   const [viewedPlayer, setViewedPlayer] = useState<PlayerProfileTarget | null>(null);
 
-  // Room List right-sidebar state (matches reference split-panel room list)
   const [sidebarTab, setSidebarTab] = useState<'players' | 'tables'>('players');
   const [sidebarQuery, setSidebarQuery] = useState('');
   const [sidebarPlayers, setSidebarPlayers] = useState<PublicPlayerProfile[]>([]);
@@ -411,13 +411,11 @@ export function LobbyScreen() {
         isSlate ? 'slate-room-bg' : 'emerald-room-bg'
       }`}
     >
-      {/* Top Sculpted Glass Game HUD Bar */}
       <header
         className={`shrink-0 safe-area-x bg-[#252f44]/60 backdrop-blur-md border-b border-white/12 flex items-center justify-between gap-2 ${
           compact ? 'py-1.5' : 'px-5 py-2.5'
         }`}
       >
-        {/* Left: Clickable Sculpted Avatar Orb + Level + Name (opens Profile & Stats) */}
         <button
           type="button"
           onClick={() => setShowProfileModal(true)}
@@ -460,7 +458,6 @@ export function LobbyScreen() {
                     : 'Connecting...'}
               </span>
             </p>
-            {/* Compact EXP Progress Bar */}
             <div
               className={`mt-1 flex items-center gap-1.5 ${compact ? 'w-[86px]' : 'w-[128px]'}`}
               title={`EXP ${xpProgress.currentLevelXp}/${xpProgress.nextLevelXp} (Lv.${xpProgress.level})`}
@@ -480,7 +477,6 @@ export function LobbyScreen() {
           </div>
         </button>
 
-        {/* Center: Sculpted Recessed Chip Vault */}
         <div className="flex items-center gap-1.5">
           <div
             className={`sculpt-input rounded-full flex items-center gap-1.5 border border-white/20 ${
@@ -547,7 +543,6 @@ export function LobbyScreen() {
           )}
         </div>
 
-        {/* Right: Sculpted Utility Pills (no duplicate Rules button; Rules is in bottom Hub strip) */}
         <div className="flex items-center gap-1.5 shrink-0">
           <button
             type="button"
@@ -637,9 +632,7 @@ export function LobbyScreen() {
         </div>
       </header>
 
-      {/* Main Zero-Scroll Sculpted Canvas */}
       <main className="flex-1 min-h-0 relative safe-area-x flex flex-col justify-center items-center overflow-hidden">
-        {/* Back Circular Sculpted Button inside sub-views (except split-panel Rooms/Holdem which have their own header Back) */}
         {view !== 'hub' && view !== 'rooms' && view !== 'holdem' && (
           <button
             type="button"
@@ -656,14 +649,12 @@ export function LobbyScreen() {
           </button>
         )}
 
-        {/* VIEW 1: MAIN HORIZONTAL LOBBY HUB (Zero Scroll!) */}
         {view === 'hub' && (
           <div
             className={`w-full max-w-5xl flex flex-col items-center justify-center ${
               compact ? 'gap-2 py-1' : 'gap-6 py-3'
             }`}
           >
-            {/* Prominent Bankruptcy Relief Claim Card (+100,000 Chips) shown right in the main Lobby */}
             {bankruptcyClaimAmount > 0 && (
               <div
                 role="region"
@@ -717,7 +708,6 @@ export function LobbyScreen() {
               </div>
             )}
 
-            {/* Central 5-Medallion Horizontal Row */}
             <div
               className={`w-full flex items-center justify-center ${
                 compact ? 'gap-3' : 'gap-5 sm:gap-8'
@@ -741,7 +731,6 @@ export function LobbyScreen() {
                 onClick={() => setView('leaderboard')}
               />
 
-              {/* HERO CENTER MEDALLION: FIND ROOM / CAPSA BANTING */}
               <button
                 type="button"
                 onClick={() => setView('rooms')}
@@ -791,7 +780,6 @@ export function LobbyScreen() {
               />
             </div>
 
-            {/* Bottom Quick Action Sculpted Pills (no duplicate Find Player; +Friends is in top HUD) */}
             <div className="flex items-center justify-center flex-wrap gap-2 sm:gap-3">
               <button
                 type="button"
@@ -860,16 +848,13 @@ export function LobbyScreen() {
           </div>
         )}
 
-        {/* VIEW 2: REFERENCE SPLIT-PANEL ROOM LIST (Left: Capsa Rooms Table | Right: Players Search & Live Tables) */}
         {view === 'rooms' && (
           <div
             className={`ref-glass-card w-full max-w-5xl rounded-3xl flex overflow-hidden ${
               compact ? 'h-[92%]' : 'h-[86%] max-h-[580px]'
             }`}
           >
-            {/* LEFT PANEL: Capsa Rooms Table */}
             <div className="flex-1 min-w-0 flex flex-col">
-              {/* Left Header */}
               <div
                 className={`flex items-center justify-between gap-2 border-b border-white/10 shrink-0 ${
                   compact ? 'px-3 py-2' : 'px-5 py-3.5'
@@ -914,7 +899,6 @@ export function LobbyScreen() {
                   </h2>
                 </div>
 
-                {/* Right Controls inside Room Header (Mode Switch + Privat + Refresh + Back) */}
                 <div className="flex items-center gap-1.5 shrink-0">
                   <div className="inline-flex items-center rounded-xl bg-[#27334a]/70 border border-white/12 p-0.5">
                     <button
@@ -984,7 +968,6 @@ export function LobbyScreen() {
                 </div>
               </div>
 
-              {/* Table Column Headers */}
               <div
                 className={`grid grid-cols-[1.05fr_1fr_0.85fr_0.7fr_0.7fr_auto] items-center gap-2 border-b border-white/10 uppercase tracking-wider text-white/50 font-semibold shrink-0 ${
                   compact ? 'px-3 py-1.5 text-[9px]' : 'px-5 py-2.5 text-[10px]'
@@ -998,7 +981,6 @@ export function LobbyScreen() {
                 <span className="text-right pr-2">{lang === 'id' ? 'Aksi' : 'Action'}</span>
               </div>
 
-              {/* Scrollable Room Rows */}
               <div className="flex-1 min-h-0 overflow-y-auto no-scrollbar divide-y divide-white/8">
                 {STAKE_CHIPS.map((chip, idx) => {
                   const matchingRooms = publicRooms.filter(
@@ -1021,7 +1003,6 @@ export function LobbyScreen() {
                         compact ? 'px-3 py-2 text-xs' : 'px-5 py-3 text-sm'
                       }`}
                     >
-                      {/* Stake */}
                       <div className="flex items-center gap-1.5 font-semibold text-white/95 tabular-nums min-w-0">
                         <span
                           className={`w-2 h-2 rounded-full shrink-0 ${
@@ -1035,7 +1016,6 @@ export function LobbyScreen() {
                         <span className="truncate">{chip.label}</span>
                       </div>
 
-                      {/* Min Chips (Buy-in) */}
                       <span
                         className={`font-medium tabular-nums truncate ${
                           canAfford ? 'text-white/80' : 'text-[#ff87a6]/85'
@@ -1044,7 +1024,6 @@ export function LobbyScreen() {
                         {minLabel}
                       </span>
 
-                      {/* Type (Pink vs Sky-Cyan alternating like 9-Max / 6-Max in ref) */}
                       <span
                         className={`font-semibold truncate ${
                           chipPlayTarget === 'bot'
@@ -1057,7 +1036,6 @@ export function LobbyScreen() {
                         {chipPlayTarget === 'bot' ? '3 Bots' : '4-Max'}
                       </span>
 
-                      {/* Tables count with mini table icon */}
                       <span className="inline-flex items-center gap-1.5 text-white/80 tabular-nums">
                         <svg
                           width={compact ? 12 : 14}
@@ -1073,7 +1051,6 @@ export function LobbyScreen() {
                         <span>{chipPlayTarget === 'bot' ? '∞' : tablesCount}</span>
                       </span>
 
-                      {/* Players count with mini person icon */}
                       <span className="inline-flex items-center gap-1.5 text-white/80 tabular-nums">
                         <svg
                           width={compact ? 12 : 14}
@@ -1089,7 +1066,6 @@ export function LobbyScreen() {
                         <span>{chipPlayTarget === 'bot' ? 3 : playersCount}</span>
                       </span>
 
-                      {/* Soft Claymorphic JOIN button */}
                       <button
                         type="button"
                         data-sfx="enter_game"
@@ -1112,13 +1088,11 @@ export function LobbyScreen() {
               </div>
             </div>
 
-            {/* RIGHT DARKER SIDEBAR (Matches reference 2-icon-tab sidebar: Players by Username & Live Tables) */}
             <aside
               className={`bg-[#263147]/65 border-l border-white/10 flex flex-col shrink-0 ${
                 compact ? 'w-[37%] min-w-[200px]' : 'w-[33%] min-w-[260px] max-w-[330px]'
               }`}
             >
-              {/* Two Icon Tabs with Luminous Sky-Blue Underline */}
               <div className="grid grid-cols-2 border-b border-white/10 shrink-0">
                 <button
                   type="button"
@@ -1184,10 +1158,8 @@ export function LobbyScreen() {
                 </button>
               </div>
 
-              {/* SIDEBAR TAB 1: SEARCH & ADD PLAYERS BY USERNAME */}
               {sidebarTab === 'players' && (
                 <div className="flex-1 min-h-0 flex flex-col overflow-hidden">
-                  {/* Inline Username Search Box */}
                   <div className={`border-b border-white/10 shrink-0 ${compact ? 'p-2' : 'p-2.5'}`}>
                     <div className="relative">
                       <span className="pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2 text-[#63e6be] font-black text-[11px]">
@@ -1207,7 +1179,6 @@ export function LobbyScreen() {
                     </div>
                   </div>
 
-                  {/* Sidebar Column Header (ONLINE PLAYER | CHIPS) */}
                   <div
                     className={`grid grid-cols-[1fr_auto_auto] items-center gap-2 border-b border-white/8 uppercase tracking-wider text-white/55 font-semibold shrink-0 ${
                       compact ? 'px-2.5 py-1.5 text-[8px]' : 'px-3.5 py-2 text-[9px]'
@@ -1221,7 +1192,6 @@ export function LobbyScreen() {
                     <span className="w-7 text-right">+</span>
                   </div>
 
-                  {/* Scrollable Online Players List */}
                   <div className="flex-1 min-h-0 overflow-y-auto no-scrollbar divide-y divide-white/8">
                     {loadingSidebarPlayers ? (
                       <p className="text-[11px] text-white/55 text-center py-6">
@@ -1359,7 +1329,6 @@ export function LobbyScreen() {
                 </div>
               )}
 
-              {/* SIDEBAR TAB 2: OPEN PUBLIC TABLES + QUICK PRIVATE CODE */}
               {sidebarTab === 'tables' && (
                 <div className="flex-1 min-h-0 flex flex-col overflow-hidden">
                   <div className="flex-1 min-h-0 overflow-y-auto no-scrollbar divide-y divide-white/8">
@@ -1406,7 +1375,6 @@ export function LobbyScreen() {
                     )}
                   </div>
 
-                  {/* Quick Private Room Code Bar */}
                   <div className="border-t border-white/10 p-2.5 bg-black/15 shrink-0 flex gap-1.5">
                     <input
                       type="text"
@@ -1432,14 +1400,12 @@ export function LobbyScreen() {
           </div>
         )}
 
-        {/* VIEW 2B: TEXAS HOLD'EM POKER ROOMS (Split-Panel matching Reference Poker Rooms!) */}
         {view === 'holdem' && (
           <div
             className={`ref-glass-card w-full max-w-5xl rounded-3xl flex overflow-hidden ${
               compact ? 'h-[92%]' : 'h-[86%] max-h-[580px]'
             }`}
           >
-            {/* LEFT PANEL: Poker Rooms Blinds Table */}
             <div className="flex-1 min-w-0 flex flex-col">
               <div
                 className={`flex items-center justify-between gap-2 border-b border-white/10 shrink-0 ${
@@ -1554,7 +1520,6 @@ export function LobbyScreen() {
                 </div>
               </div>
 
-              {/* Column Headers (Blinds | Buy-In | Type | Tables | Players | Action) */}
               <div
                 className={`grid grid-cols-[1.15fr_1fr_0.85fr_0.7fr_0.7fr_auto] items-center gap-2 border-b border-white/10 uppercase tracking-wider text-white/50 font-semibold shrink-0 ${
                   compact ? 'px-3 py-1.5 text-[9px]' : 'px-5 py-2.5 text-[10px]'
@@ -1648,7 +1613,6 @@ export function LobbyScreen() {
               </div>
             </div>
 
-            {/* RIGHT SIDEBAR: Players Search & Active Poker Tables */}
             <aside
               className={`bg-[#263147]/65 border-l border-white/10 flex flex-col shrink-0 ${
                 compact ? 'w-[37%] min-w-[200px]' : 'w-[33%] min-w-[260px] max-w-[330px]'
@@ -1835,7 +1799,6 @@ export function LobbyScreen() {
           </div>
         )}
 
-        {/* VIEW 3: COMPACT VS BOT CONFIG (Sculpted Glass Card — Zero Scroll) */}
         {view === 'bot' && (
           <div
             className={`w-full max-w-xl glass-panel rounded-3xl ${
@@ -1954,7 +1917,6 @@ export function LobbyScreen() {
           </div>
         )}
 
-        {/* VIEW 4: COMPACT PRIVATE ROOM CREATE / JOIN (Sculpted Glass — Zero Scroll) */}
         {view === 'private' && (
           <div className={`w-full max-w-3xl grid grid-cols-2 ${compact ? 'gap-3' : 'gap-5'}`}>
             <div
@@ -2110,7 +2072,6 @@ export function LobbyScreen() {
           </div>
         )}
 
-        {/* VIEW 5: PUBLIC TABLES LIST (Sculpted Glass) */}
         {view === 'public' && (
           <div
             className={`w-full max-w-3xl glass-panel rounded-3xl flex flex-col max-h-[82%] ${
@@ -2196,7 +2157,6 @@ export function LobbyScreen() {
           </div>
         )}
 
-        {/* VIEW 6: MULTIPLAYER LEADERBOARD (Sculpted Glass) */}
         {view === 'leaderboard' && (
           <div
             className={`w-full max-w-3xl glass-panel rounded-3xl flex flex-col max-h-[82%] ${
@@ -2379,7 +2339,6 @@ export function LobbyScreen() {
         )}
       </main>
 
-      {/* Slim Bottom Disclaimer Strip */}
       <footer
         className={`shrink-0 border-t border-white/10 bg-[#1e2636]/55 text-center text-white/65 ${
           compact ? 'py-1 px-3 text-[10px]' : 'py-2.5 px-4 text-xs'
@@ -2421,7 +2380,6 @@ export function LobbyScreen() {
         />
       )}
 
-      {/* Interactive Capsa Banting Tutorial & Quick Rules Modal */}
       {showRulesModal && (
         <CapsaTutorialModal
           compact={compact}

@@ -1,3 +1,4 @@
+// coded by : arxenovasocial.com
 import { useEffect, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { canBeatCombo, CardId, evaluateCombo } from '@arxenova/engine';
@@ -97,7 +98,6 @@ export function CapsaTutorialModal({
 
   function toggleCard(cardId: CardId) {
     if (step.id === 'rank') {
-      // Single-tap instant check on Step 1
       setSelected([cardId]);
       if (cardId === '2S') {
         setStepCompleted((prev) => ({ ...prev, [stepIdx]: true }));
@@ -278,7 +278,6 @@ export function CapsaTutorialModal({
           compact ? 'h-[90dvh] p-3.5 space-y-2' : 'h-[min(600px,90dvh)] p-5 space-y-3.5'
         }`}
       >
-        {/* Header + Mode Switch */}
         <div className="flex items-center justify-between gap-2 shrink-0 flex-wrap">
           <div className="flex items-center gap-2 min-w-0">
             <img
@@ -328,7 +327,6 @@ export function CapsaTutorialModal({
           </div>
         </div>
 
-        {/* TAB 1: INTERACTIVE TUTORIAL */}
         {tab === 'tutorial' ? (
           <div
             key="tutorial"
@@ -341,7 +339,6 @@ export function CapsaTutorialModal({
                   : ''
             }`}
           >
-            {/* Step Progress Dots */}
             <div className="flex items-center justify-between gap-2 shrink-0">
               <div className="flex items-center gap-1.5">
                 {STEPS.map((s, idx) => (
@@ -365,7 +362,6 @@ export function CapsaTutorialModal({
               </span>
             </div>
 
-            {/* Step Content (slides smoothly between steps) */}
             <div
               key={step.id}
               className={`space-y-2.5 ${
@@ -376,7 +372,6 @@ export function CapsaTutorialModal({
                     : ''
               }`}
             >
-              {/* Step Explanation */}
               <div className="rounded-2xl bg-[#242e42]/75 border border-white/12 px-3.5 py-2.5 space-y-1">
                 <h3 className={`font-black text-[#98f0e0] ${compact ? 'text-xs' : 'text-sm'}`}>
                   {stepMeta.title}
@@ -386,10 +381,8 @@ export function CapsaTutorialModal({
                 </p>
               </div>
 
-              {/* Interactive Board Stage */}
               {step.id !== 'specials' ? (
               <div className="rounded-2xl bg-[#1f283b]/70 border border-white/12 p-3 flex flex-col items-center gap-3">
-                {/* Opponent Table Play (Steps 3 & 4) */}
                 {step.tableCards && (
                   <div className="flex flex-col items-center gap-1">
                     <span className="text-[9px] font-extrabold uppercase tracking-widest text-[#ffe6a3]">
@@ -409,7 +402,6 @@ export function CapsaTutorialModal({
                   </div>
                 )}
 
-                {/* Practice Hand */}
                 <div className="flex flex-col items-center gap-1.5">
                   <span className="text-[9px] font-extrabold uppercase tracking-widest text-[#a5d8ff]">
                     {step.id === 'rank'
@@ -436,7 +428,6 @@ export function CapsaTutorialModal({
                   </div>
                 </div>
 
-                {/* Practice Actions */}
                 {step.id !== 'rank' && (
                   <div className="flex items-center gap-2">
                     <button
@@ -457,7 +448,6 @@ export function CapsaTutorialModal({
                   </div>
                 )}
 
-                {/* Feedback Banner */}
                 {feedback && (
                   <div
                     role="status"
@@ -472,7 +462,6 @@ export function CapsaTutorialModal({
                 )}
               </div>
             ) : (
-              /* Step 5: Special Rules & Pro Tips Summary */
               <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
                 <div className="rounded-2xl bg-[#242e42]/75 border border-[#ff87a6]/35 p-3 space-y-1">
                   <p className="text-xs font-black text-[#ffb8cb]">BOMB (Pair 2)</p>
@@ -504,7 +493,6 @@ export function CapsaTutorialModal({
               )}
             </div>
 
-            {/* Footer Step Navigation */}
             <div className="flex items-center justify-between gap-2 pt-1 shrink-0">
               <button
                 type="button"
@@ -563,7 +551,6 @@ export function CapsaTutorialModal({
             </div>
           </div>
         ) : (
-          /* TAB 2: QUICK FULL RULES */
           <div
             key="rules"
             role="tabpanel"

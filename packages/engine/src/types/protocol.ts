@@ -1,3 +1,4 @@
+// coded by : arxenovasocial.com
 import {
   BotDifficulty,
   CapsaClientState,
@@ -236,7 +237,6 @@ export interface LeaderboardEntry {
   netChips?: number;
 }
 
-// Client -> Server socket events
 export interface ClientToServerEvents {
   'room:create': (
     payload: {
@@ -335,7 +335,6 @@ export interface ClientToServerEvents {
   ) => void;
 }
 
-// Server -> Client socket events
 export interface ServerToClientEvents {
   'room:state': (payload: {
     roomId: string;

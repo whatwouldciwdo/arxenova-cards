@@ -1,3 +1,4 @@
+// coded by : arxenovasocial.com
 const CACHE_NAME = 'arxenova-cards-v2';
 const PRECACHE_URLS = [
   '/',
@@ -44,12 +45,10 @@ self.addEventListener('fetch', (event) => {
   const url = new URL(request.url);
   if (url.origin !== self.location.origin) return;
 
-  // Never intercept API calls or Socket.IO real-time WebSocket traffic
   if (url.pathname.startsWith('/api/') || url.pathname.startsWith('/socket.io/')) {
     return;
   }
 
-  // Network-first for HTML page navigations so new deployments apply immediately
   if (request.mode === 'navigate') {
     event.respondWith(
       fetch(request)
@@ -64,7 +63,7 @@ self.addEventListener('fetch', (event) => {
           const cached = await caches.match('/');
           return (
             cached ||
-            new Response('Offline — buka kembali Arxenova Cards saat tersambung internet.', {
+            new Response('Offline: buka kembali Arxenova Cards saat tersambung internet.', {
               status: 503,
               headers: { 'Content-Type': 'text/html; charset=utf-8' },
             })
@@ -74,7 +73,6 @@ self.addEventListener('fetch', (event) => {
     return;
   }
 
-  // Network-first for manifest so manifest updates propagate immediately
   if (url.pathname === '/manifest.webmanifest') {
     event.respondWith(
       fetch(request)
@@ -90,7 +88,6 @@ self.addEventListener('fetch', (event) => {
     return;
   }
 
-  // Stale-while-revalidate for static assets (icons, pwa icons, sfx, hashed Vite bundles)
   if (
     url.pathname.startsWith('/assets/') ||
     url.pathname.startsWith('/icons/') ||

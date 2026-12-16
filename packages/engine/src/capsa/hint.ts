@@ -1,3 +1,4 @@
+// coded by : arxenovasocial.com
 import { Card, CardId, parseCard, sortCapsaCardsByRank } from '../types/cards.js';
 import { CapsaCombo, CapsaComboType } from '../types/capsa.js';
 import { canBeatCombo, compareCombos, evaluateCombo } from './combinations.js';
@@ -5,7 +6,6 @@ import { canBeatCombo, compareCombos, evaluateCombo } from './combinations.js';
 export interface ScannedComboGroup {
   type: CapsaComboType;
   combos: CapsaCombo[];
-  /** Subset of `combos` that can legally be played right now against the active table */
   playableCombos: CapsaCombo[];
 }
 
@@ -27,11 +27,6 @@ const SCAN_ORDER: CapsaComboType[] = [
   'PAIR',
 ];
 
-/**
- * Enumerates all legal combinations from `hand` that can be played given
- * the current `tableCombo` (or null for free lead) and `mustInclude3D`.
- * Results are sorted from weakest to strongest within each length group.
- */
 export function findLegalPlays(
   hand: readonly CardId[],
   tableCombo: CapsaCombo | null,
@@ -49,7 +44,6 @@ export function findLegalPlays(
       if (combo) candidates.push(combo);
     }
   } else {
-    // A single Joker can beat ANY combo (Pair, Triple, Straight, ..., 4 of a Kind, Royal Flush)
     for (const c of sorted) {
       if (c === 'JR' || c === 'JB') {
         const combo = evaluateCombo([c]);
@@ -80,7 +74,6 @@ export function findLegalPlays(
     return true;
   });
 
-  // Deduplicate by sorted card key
   const seen = new Set<string>();
   const unique: CapsaCombo[] = [];
   for (const combo of filtered) {
@@ -92,7 +85,6 @@ export function findLegalPlays(
   }
 
   unique.sort((a, b) => {
-    // Keep JOKER at the end of its group so hints/bots prefer normal beaters before burning Joker
     if (a.type === 'JOKER' && b.type !== 'JOKER') return 1;
     if (b.type === 'JOKER' && a.type !== 'JOKER') return -1;
     if (a.cards.length !== b.cards.length) {
@@ -104,10 +96,6 @@ export function findLegalPlays(
   return unique;
 }
 
-/**
- * Scans the entire hand for all distinct combo types (Pair, Triple, Straight, Flush,
- * Full House, Four of a Kind, Straight Flush, Royal Flush) for the UI quick-select / hint bar.
- */
 export function scanHandCombos(
   hand: readonly CardId[],
   tableCombo: CapsaCombo | null = null,
@@ -128,7 +116,6 @@ export function scanHandCombos(
     const combos = byType.get(type);
     if (!combos || combos.length === 0) continue;
 
-    // Limit extreme permutation bloat per type while keeping best variety
     const trimmed = deduplicateRepresentativeCombos(combos, 12);
     const playableCombos = trimmed.filter((c) => {
       if (mustInclude3D && !c.cards.includes('3D')) return false;
@@ -142,11 +129,6 @@ export function scanHandCombos(
   return groups;
 }
 
-/**
- * Partitions a player's hand greedily into non-overlapping visual groups
- * (Royal Flush / Straight Flush / Four of a Kind / Full House / Flush / Straight -> Triple -> Pair -> Singles)
- * so the player can organize their hand cleanly with one tap.
- */
 export function groupHandByCombos(hand: readonly CardId[]): {
   orderedCards: CardId[];
   groups: HandCardGroup[];
@@ -184,9 +166,6 @@ export function groupHandByCombos(hand: readonly CardId[]): {
   return { orderedCards, groups };
 }
 
-/**
- * Returns the smallest legal combination to play (used by the Hint button).
- */
 export function getHintCombo(
   hand: readonly CardId[],
   tableCombo: CapsaCombo | null,
@@ -230,7 +209,6 @@ function deduplicateRepresentativeCombos(combos: CapsaCombo[], maxCount: number)
 }
 
 function generatePairs(cards: Card[], out: CapsaCombo[]): void {
-  // Joker is standalone only and cannot be combined into a Pair
   const normals = cards.filter((c) => !c.isJoker);
   const byRank = groupByRank(normals);
 
@@ -246,7 +224,6 @@ function generatePairs(cards: Card[], out: CapsaCombo[]): void {
 }
 
 function generateTriples(cards: Card[], out: CapsaCombo[]): void {
-  // Joker is standalone only and cannot be combined into a Triple
   const normals = cards.filter((c) => !c.isJoker);
   const byRank = groupByRank(normals);
 
@@ -265,14 +242,12 @@ function generateTriples(cards: Card[], out: CapsaCombo[]): void {
 }
 
 function generateFiveCardCombos(cards: Card[], out: CapsaCombo[]): void {
-  // Joker is standalone only and cannot be combined into any 5-card combination
   const normals = cards.filter((c) => !c.isJoker);
   if (normals.length < 5) return;
 
   const byRank = groupByRank(normals);
   const bySuit = groupBySuit(normals);
 
-  // 1. Straights, Straight Flushes & Royal Flushes (ranks 0..12, including 10-J-Q-K-A and J-Q-K-A-2)
   for (let start = 0; start <= 8; start++) {
     const bucket0 = byRank.get(start);
     const bucket1 = byRank.get(start + 1);
@@ -295,7 +270,6 @@ function generateFiveCardCombos(cards: Card[], out: CapsaCombo[]): void {
     }
   }
 
-  // 2. Flushes (5 of same suit)
   for (const suited of bySuit.values()) {
     if (suited.length < 5) continue;
     const n = suited.length;
@@ -319,7 +293,6 @@ function generateFiveCardCombos(cards: Card[], out: CapsaCombo[]): void {
     }
   }
 
-  // 3. Full Houses (3 + 2)
   const tripleGroups: Card[][] = [];
   const pairGroups: Card[][] = [];
   for (const group of byRank.values()) {
@@ -334,7 +307,6 @@ function generateFiveCardCombos(cards: Card[], out: CapsaCombo[]): void {
     }
   }
 
-  // 4. Four of a Kind (4 + 1)
   for (const [rankValue, group] of byRank) {
     if (group.length === 4) {
       for (const kicker of normals) {
