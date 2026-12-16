@@ -203,6 +203,24 @@ export interface ChatMessage {
   timestamp: number;
 }
 
+export type ThrowableItemId =
+  | 'tomato'
+  | 'egg'
+  | 'rose'
+  | 'coffee'
+  | 'confetti'
+  | 'prank';
+
+export interface TableThrowEvent {
+  id: string;
+  roomId: string;
+  senderId: string;
+  senderName: string;
+  targetId: string;
+  item: ThrowableItemId;
+  timestamp: number;
+}
+
 export type LeaderboardPeriod = 'daily' | 'weekly' | 'all';
 
 export interface LeaderboardEntry {
@@ -310,6 +328,11 @@ export interface ClientToServerEvents {
     payload: { text: string; isReaction?: boolean },
     ack?: (res: { ok: boolean; error?: string }) => void,
   ) => void;
+
+  'table:throw': (
+    payload: { targetId: string; item: ThrowableItemId },
+    ack?: (res: { ok: boolean; error?: string }) => void,
+  ) => void;
 }
 
 // Server -> Client socket events
@@ -360,6 +383,7 @@ export interface ServerToClientEvents {
   }) => void;
 
   'chat:message': (msg: ChatMessage) => void;
+  'table:thrown': (payload: TableThrowEvent) => void;
   'wallet:updated': (payload: {
     chips: number;
     bankruptcyClaimAmount?: number;

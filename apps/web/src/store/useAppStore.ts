@@ -17,6 +17,8 @@ import type {
   RoomMode,
   ServerToClientEvents,
   ShowCardCategory,
+  TableThrowEvent,
+  ThrowableItemId,
   UserProfile,
   WaitingPlayerSummary,
 } from '@arxenova/engine';
@@ -59,6 +61,13 @@ export interface XpGainNotice {
   ts: number;
 }
 
+export interface AvatarBubbleNotice {
+  id: string;
+  text: string;
+  isReaction?: boolean;
+  timestamp: number;
+}
+
 interface AppState {
   token: string | null;
   user: UserProfile | null;
@@ -73,6 +82,8 @@ interface AppState {
   incomingInvite: RoomInvitePayload | null;
   lastXpGain: XpGainNotice | null;
   chatMessages: ChatMessage[];
+  avatarBubbles: Record<string, AvatarBubbleNotice>;
+  tableThrows: TableThrowEvent[];
   shownCardsEvent: CardsShownEventData | null;
   shownCategoriesThisRound: ShowCardCategory[];
   toast: string | null;
@@ -146,6 +157,7 @@ interface AppState {
   holdemTopUp: (amount: number) => Promise<{ ok: boolean; error?: string }>;
   holdemUseTimeBank: () => Promise<{ ok: boolean; error?: string }>;
   sendChat: (text: string, isReaction?: boolean) => Promise<void>;
+  throwItem: (targetId: string, item: ThrowableItemId) => Promise<{ ok: boolean; error?: string }>;
 }
 
 const TOKEN_KEY = 'arxenova_token';
@@ -164,6 +176,8 @@ export const useAppStore = create<AppState>((set, get) => ({
   incomingInvite: null,
   lastXpGain: null,
   chatMessages: [],
+  avatarBubbles: {},
+  tableThrows: [],
   shownCardsEvent: null,
   shownCategoriesThisRound: [],
   toast: null,
@@ -256,6 +270,8 @@ export const useAppStore = create<AppState>((set, get) => ({
       incomingInvite: null,
       lastXpGain: null,
       chatMessages: [],
+      avatarBubbles: {},
+      tableThrows: [],
       shownCardsEvent: null,
       shownCategoriesThisRound: [],
     });
@@ -583,7 +599,52 @@ export const useAppStore = create<AppState>((set, get) => ({
     });
 
     socket.on('chat:message', (msg) => {
+      const blocked = new Set(get().user?.blockedUserIds ?? []);
       set((s) => ({ chatMessages: [...s.chatMessages.slice(-49), msg] }));
+
+      if (!blocked.has(msg.senderId)) {
+        const bubbleText = msg.text.length > 44 ? `${msg.text.slice(0, 42)}...` : msg.text;
+        set((s) => ({
+          avatarBubbles: {
+            ...s.avatarBubbles,
+            [msg.senderId]: {
+              id: msg.id,
+              text: bubbleText,
+              isReaction: msg.isReaction,
+              timestamp: msg.timestamp,
+            },
+          },
+        }));
+        if (msg.isReaction) {
+          sound.playEmoteBubble();
+        }
+        setTimeout(() => {
+          const curr = get().avatarBubbles[msg.senderId];
+          if (curr?.id === msg.id) {
+            set((s) => {
+              const next = { ...s.avatarBubbles };
+              delete next[msg.senderId];
+              return { avatarBubbles: next };
+            });
+          }
+        }, 3000);
+      }
+    });
+
+    socket.on('table:thrown', (ev) => {
+      const blocked = new Set(get().user?.blockedUserIds ?? []);
+      if (blocked.has(ev.senderId)) return;
+
+      set((s) => ({ tableThrows: [...s.tableThrows.slice(-11), ev] }));
+      sound.playThrowLaunch();
+
+      setTimeout(() => {
+        sound.playThrowImpact(ev.item);
+      }, 520);
+
+      setTimeout(() => {
+        set((s) => ({ tableThrows: s.tableThrows.filter((t) => t.id !== ev.id) }));
+      }, 1700);
     });
 
     socket.on(
@@ -668,7 +729,7 @@ export const useAppStore = create<AppState>((set, get) => ({
         },
         (res) => {
           if (res.ok) {
-            set({ chatMessages: [], shownCardsEvent: null, shownCategoriesThisRound: [] });
+            set({ chatMessages: [], avatarBubbles: {}, tableThrows: [], shownCardsEvent: null, shownCategoriesThisRound: [] });
             resolve();
           } else {
             reject(new Error(res.error));
@@ -695,7 +756,7 @@ export const useAppStore = create<AppState>((set, get) => ({
         },
         (res) => {
           if (res.ok) {
-            set({ chatMessages: [], shownCardsEvent: null, shownCategoriesThisRound: [] });
+            set({ chatMessages: [], avatarBubbles: {}, tableThrows: [], shownCardsEvent: null, shownCategoriesThisRound: [] });
             resolve();
           } else {
             reject(new Error(res.error));
@@ -711,7 +772,7 @@ export const useAppStore = create<AppState>((set, get) => ({
     await new Promise<void>((resolve, reject) => {
       socket.emit('room:join', opts, (res) => {
         if (res.ok) {
-          set({ chatMessages: [], shownCardsEvent: null, shownCategoriesThisRound: [] });
+          set({ chatMessages: [], avatarBubbles: {}, tableThrows: [], shownCardsEvent: null, shownCategoriesThisRound: [] });
           resolve();
         } else {
           reject(new Error(res.error));
@@ -726,7 +787,7 @@ export const useAppStore = create<AppState>((set, get) => ({
     await new Promise<void>((resolve, reject) => {
       socket.emit('room:quick_match', { gameType: 'capsa', baseStake }, (res) => {
         if (res.ok) {
-          set({ chatMessages: [], shownCardsEvent: null, shownCategoriesThisRound: [] });
+          set({ chatMessages: [], avatarBubbles: {}, tableThrows: [], shownCardsEvent: null, shownCategoriesThisRound: [] });
           resolve();
         } else {
           reject(new Error(res.error));
@@ -750,7 +811,7 @@ export const useAppStore = create<AppState>((set, get) => ({
         },
         (res) => {
           if (res.ok) {
-            set({ chatMessages: [], shownCardsEvent: null, shownCategoriesThisRound: [] });
+            set({ chatMessages: [], avatarBubbles: {}, tableThrows: [], shownCardsEvent: null, shownCategoriesThisRound: [] });
             resolve();
           } else {
             reject(new Error(res.error));
@@ -803,6 +864,8 @@ export const useAppStore = create<AppState>((set, get) => ({
       incomingInvite: null,
       lastXpGain: null,
       chatMessages: [],
+      avatarBubbles: {},
+      tableThrows: [],
       shownCardsEvent: null,
       shownCategoriesThisRound: [],
     });
@@ -964,6 +1027,17 @@ export const useAppStore = create<AppState>((set, get) => ({
     if (!socket) return;
     await new Promise<void>((resolve) => {
       socket.emit('chat:send', { text, isReaction }, () => resolve());
+    });
+  },
+
+  throwItem: async (targetId, item) => {
+    const socket = get().socket;
+    if (!socket) return { ok: false, error: 'Tidak terhubung ke server.' };
+    return new Promise((resolve) => {
+      socket.emit('table:throw', { targetId, item }, (res) => {
+        if (!res.ok && res.error) get().showToast(res.error);
+        resolve(res);
+      });
     });
   },
 }));

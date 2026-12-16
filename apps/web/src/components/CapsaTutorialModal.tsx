@@ -3,6 +3,7 @@ import { createPortal } from 'react-dom';
 import { canBeatCombo, CardId, evaluateCombo } from '@arxenova/engine';
 import { useAppStore } from '../store/useAppStore';
 import { PlayingCard } from './PlayingCard';
+import { SlidingTabs } from './SlidingTabs';
 
 export const TUTORIAL_SEEN_KEY = 'arxenova_tutorial_seen';
 
@@ -58,7 +59,9 @@ export function CapsaTutorialModal({
 }: CapsaTutorialModalProps) {
   const { lang, cardStyle, fourColorDeck } = useAppStore();
   const [tab, setTab] = useState<'tutorial' | 'rules'>(initialTab);
+  const [tabDir, setTabDir] = useState<'forward' | 'backward' | null>(null);
   const [stepIdx, setStepIdx] = useState(0);
+  const [stepDir, setStepDir] = useState<'forward' | 'backward' | null>(null);
   const [selected, setSelected] = useState<CardId[]>([]);
   const [feedback, setFeedback] = useState<{ kind: 'ok' | 'err'; text: string } | null>(null);
   const [stepCompleted, setStepCompleted] = useState<Record<number, boolean>>({ 4: true });
@@ -84,6 +87,9 @@ export function CapsaTutorialModal({
 
   function goToStep(next: number) {
     const clamped = Math.max(0, Math.min(STEPS.length - 1, next));
+    if (clamped !== stepIdx) {
+      setStepDir(clamped > stepIdx ? 'forward' : 'backward');
+    }
     setStepIdx(clamped);
     setSelected([]);
     setFeedback(null);
@@ -265,11 +271,11 @@ export function CapsaTutorialModal({
       onClick={(e) => {
         if (e.target === e.currentTarget) onClose();
       }}
-      className="fixed inset-0 z-[80] bg-black/65 backdrop-blur-sm flex items-center justify-center p-2.5 text-[#f1f5ff]"
+      className="fixed inset-0 z-[80] bg-black/65 backdrop-blur-sm flex items-center justify-center p-2.5 text-[#f1f5ff] animate-backdrop-fade"
     >
       <div
-        className={`glass-panel rounded-3xl w-full max-w-2xl max-h-[92dvh] flex flex-col overflow-hidden ${
-          compact ? 'p-3.5 space-y-2' : 'p-5 space-y-3.5'
+        className={`glass-panel rounded-3xl w-full max-w-2xl flex flex-col overflow-hidden animate-modal-enter ${
+          compact ? 'h-[90dvh] p-3.5 space-y-2' : 'h-[min(600px,90dvh)] p-5 space-y-3.5'
         }`}
       >
         {/* Header + Mode Switch */}
@@ -291,34 +297,27 @@ export function CapsaTutorialModal({
           </div>
 
           <div className="flex items-center gap-1.5 shrink-0">
-            <div className="inline-flex items-center rounded-full bg-[#242e42]/80 border border-white/15 p-0.5">
-              <button
-                type="button"
-                onClick={() => setTab('tutorial')}
-                className={`rounded-full font-bold transition-all ${
-                  compact ? 'min-h-[26px] px-2.5 text-[10px]' : 'min-h-[30px] px-3.5 text-xs'
-                } ${
-                  tab === 'tutorial'
-                    ? 'bg-white/18 text-white shadow-sm'
-                    : 'text-white/65 hover:text-white'
-                }`}
-              >
-                {lang === 'id' ? 'Tutorial Interaktif' : 'Interactive Tutorial'}
-              </button>
-              <button
-                type="button"
-                onClick={() => setTab('rules')}
-                className={`rounded-full font-bold transition-all ${
-                  compact ? 'min-h-[26px] px-2.5 text-[10px]' : 'min-h-[30px] px-3.5 text-xs'
-                } ${
-                  tab === 'rules'
-                    ? 'bg-white/18 text-white shadow-sm'
-                    : 'text-white/65 hover:text-white'
-                }`}
-              >
-                {lang === 'id' ? 'Ringkasan Aturan' : 'Quick Rules'}
-              </button>
-            </div>
+            <SlidingTabs<'tutorial' | 'rules'>
+              value={tab}
+              compact={compact}
+              accent="subtle"
+              ariaLabel={lang === 'id' ? 'Mode Panduan' : 'Guide Mode'}
+              items={[
+                {
+                  id: 'tutorial',
+                  label: lang === 'id' ? 'Tutorial Interaktif' : 'Interactive Tutorial',
+                },
+                {
+                  id: 'rules',
+                  label: lang === 'id' ? 'Ringkasan Aturan' : 'Quick Rules',
+                },
+              ]}
+              onChange={(next, dir) => {
+                setTabDir(dir);
+                setStepDir(null);
+                setTab(next);
+              }}
+            />
             <button
               type="button"
               onClick={onClose}
@@ -331,7 +330,17 @@ export function CapsaTutorialModal({
 
         {/* TAB 1: INTERACTIVE TUTORIAL */}
         {tab === 'tutorial' ? (
-          <div className="flex-1 min-h-0 flex flex-col justify-between gap-2.5 overflow-y-auto no-scrollbar">
+          <div
+            key="tutorial"
+            role="tabpanel"
+            className={`flex-1 min-h-0 flex flex-col justify-between gap-2.5 overflow-y-auto overflow-x-hidden no-scrollbar ${
+              tabDir === 'forward'
+                ? 'animate-tab-from-right'
+                : tabDir === 'backward'
+                  ? 'animate-tab-from-left'
+                  : ''
+            }`}
+          >
             {/* Step Progress Dots */}
             <div className="flex items-center justify-between gap-2 shrink-0">
               <div className="flex items-center gap-1.5">
@@ -356,18 +365,29 @@ export function CapsaTutorialModal({
               </span>
             </div>
 
-            {/* Step Explanation */}
-            <div className="rounded-2xl bg-[#242e42]/75 border border-white/12 px-3.5 py-2.5 space-y-1">
-              <h3 className={`font-black text-[#98f0e0] ${compact ? 'text-xs' : 'text-sm'}`}>
-                {stepMeta.title}
-              </h3>
-              <p className={`text-[#e3ecff] leading-snug ${compact ? 'text-[11px]' : 'text-xs'}`}>
-                {stepMeta.desc}
-              </p>
-            </div>
+            {/* Step Content (slides smoothly between steps) */}
+            <div
+              key={step.id}
+              className={`space-y-2.5 ${
+                stepDir === 'forward'
+                  ? 'animate-tab-from-right'
+                  : stepDir === 'backward'
+                    ? 'animate-tab-from-left'
+                    : ''
+              }`}
+            >
+              {/* Step Explanation */}
+              <div className="rounded-2xl bg-[#242e42]/75 border border-white/12 px-3.5 py-2.5 space-y-1">
+                <h3 className={`font-black text-[#98f0e0] ${compact ? 'text-xs' : 'text-sm'}`}>
+                  {stepMeta.title}
+                </h3>
+                <p className={`text-[#e3ecff] leading-snug ${compact ? 'text-[11px]' : 'text-xs'}`}>
+                  {stepMeta.desc}
+                </p>
+              </div>
 
-            {/* Interactive Board Stage */}
-            {step.id !== 'specials' ? (
+              {/* Interactive Board Stage */}
+              {step.id !== 'specials' ? (
               <div className="rounded-2xl bg-[#1f283b]/70 border border-white/12 p-3 flex flex-col items-center gap-3">
                 {/* Opponent Table Play (Steps 3 & 4) */}
                 {step.tableCards && (
@@ -481,7 +501,8 @@ export function CapsaTutorialModal({
                   </p>
                 </div>
               </div>
-            )}
+              )}
+            </div>
 
             {/* Footer Step Navigation */}
             <div className="flex items-center justify-between gap-2 pt-1 shrink-0">
@@ -543,7 +564,17 @@ export function CapsaTutorialModal({
           </div>
         ) : (
           /* TAB 2: QUICK FULL RULES */
-          <div className="flex-1 min-h-0 overflow-y-auto no-scrollbar pr-1">
+          <div
+            key="rules"
+            role="tabpanel"
+            className={`flex-1 min-h-0 overflow-y-auto overflow-x-hidden no-scrollbar pr-1 ${
+              tabDir === 'forward'
+                ? 'animate-tab-from-right'
+                : tabDir === 'backward'
+                  ? 'animate-tab-from-left'
+                  : ''
+            }`}
+          >
             <ul className="space-y-1.5 text-xs sm:text-sm text-[#e1ebff] list-disc pl-5">
               {lang === 'id' ? (
                 <>

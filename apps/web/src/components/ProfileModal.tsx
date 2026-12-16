@@ -3,6 +3,7 @@ import { createPortal } from 'react-dom';
 import { getLevelProgress, WalletTransaction } from '@arxenova/engine';
 import { api } from '../lib/api';
 import { useAppStore } from '../store/useAppStore';
+import { SlidingTabs } from './SlidingTabs';
 
 const AVATAR_PRESETS = ['♠', '♥', '♦', '♣', '👑', '🃏', '🔥', '⚡', '🦁', '🐉', '💎'];
 
@@ -11,6 +12,7 @@ type ProfileTab = 'stats' | 'history' | 'blocked';
 export function ProfileModal({ compact, onClose }: { compact: boolean; onClose: () => void }) {
   const { user, token, lang, setUserProfile, setBlockedUserIds, showToast } = useAppStore();
   const [tab, setTab] = useState<ProfileTab>('stats');
+  const [tabDir, setTabDir] = useState<'forward' | 'backward' | null>(null);
   const [displayName, setDisplayName] = useState(user?.displayName ?? '');
   const [username, setUsername] = useState(user?.username ?? '');
   const [avatar, setAvatar] = useState(user?.avatar ?? '');
@@ -36,6 +38,14 @@ export function ProfileModal({ compact, onClose }: { compact: boolean; onClose: 
       .catch(() => {})
       .finally(() => setLoadingTx(false));
   }, [tab, token]);
+
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') onClose();
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [onClose]);
 
   if (!user || !token) return null;
 
@@ -100,11 +110,11 @@ export function ProfileModal({ compact, onClose }: { compact: boolean; onClose: 
       onClick={(e) => {
         if (e.target === e.currentTarget) onClose();
       }}
-      className="fixed inset-0 z-[70] bg-black/60 backdrop-blur-sm flex items-center justify-center p-2.5 text-[#f1f5ff]"
+      className="fixed inset-0 z-[70] bg-black/60 backdrop-blur-sm flex items-center justify-center p-2.5 text-[#f1f5ff] animate-backdrop-fade"
     >
       <div
-        className={`glass-panel rounded-3xl w-full max-w-2xl max-h-[90dvh] flex flex-col overflow-hidden ${
-          compact ? 'p-3.5 space-y-2.5' : 'p-5 space-y-4'
+        className={`glass-panel rounded-3xl w-full max-w-2xl flex flex-col overflow-hidden animate-modal-enter ${
+          compact ? 'h-[88dvh] p-3.5 space-y-2.5' : 'h-[min(580px,88dvh)] p-5 space-y-4'
         }`}
       >
         {/* Header */}
@@ -148,34 +158,39 @@ export function ProfileModal({ compact, onClose }: { compact: boolean; onClose: 
           </button>
         </div>
 
-        {/* Sculpted Segmented Tabs */}
-        <div className="inline-flex items-center self-start rounded-full bg-[#242e42]/80 border border-white/15 p-0.5 shrink-0">
-          {(
-            [
-              ['stats', lang === 'id' ? 'Profil & Statistik' : 'Profile & Stats'],
-              ['history', lang === 'id' ? 'Riwayat Chip' : 'Chip History'],
-              ['blocked', `${lang === 'id' ? 'Blokir' : 'Blocked'} (${user.blockedUserIds.length})`],
-            ] as const
-          ).map(([key, label]) => (
-            <button
-              key={key}
-              type="button"
-              onClick={() => setTab(key)}
-              className={`rounded-full font-black transition-all ${
-                compact ? 'min-h-[26px] px-3 text-[10px]' : 'min-h-[32px] px-4 text-xs'
-              } ${
-                tab === key
-                  ? 'bg-gradient-to-r from-[#63e6be] to-[#50b8f7] text-[#0f2033] shadow'
-                  : 'text-white/75 hover:text-white'
-              }`}
-            >
-              {label}
-            </button>
-          ))}
-        </div>
+        {/* Sculpted Sliding Tabs */}
+        <SlidingTabs<ProfileTab>
+          value={tab}
+          compact={compact}
+          accent="cyan"
+          ariaLabel={lang === 'id' ? 'Navigasi Profil' : 'Profile Navigation'}
+          items={[
+            { id: 'stats', label: lang === 'id' ? 'Profil & Statistik' : 'Profile & Stats' },
+            { id: 'history', label: lang === 'id' ? 'Riwayat Chip' : 'Chip History' },
+            {
+              id: 'blocked',
+              label: `${lang === 'id' ? 'Blokir' : 'Blocked'} (${user.blockedUserIds.length})`,
+            },
+          ]}
+          onChange={(next, dir) => {
+            setTabDir(dir);
+            setTab(next);
+          }}
+        />
 
         {/* Body */}
-        <div className="flex-1 min-h-0 overflow-y-auto no-scrollbar">
+        <div className="flex-1 min-h-0 overflow-y-auto overflow-x-hidden no-scrollbar">
+          <div
+            key={tab}
+            role="tabpanel"
+            className={`min-h-full ${
+              tabDir === 'forward'
+                ? 'animate-tab-from-right'
+                : tabDir === 'backward'
+                  ? 'animate-tab-from-left'
+                  : ''
+            }`}
+          >
           {tab === 'stats' && (
             <div className={`grid ${compact ? 'grid-cols-2 gap-3' : 'grid-cols-1 sm:grid-cols-2 gap-4'}`}>
               {/* Left: EXP Progress + Detailed Stats */}
@@ -358,13 +373,17 @@ export function ProfileModal({ compact, onClose }: { compact: boolean; onClose: 
           )}
 
           {tab === 'history' && (
-            <div className="space-y-1.5">
+            <div className="space-y-1.5 min-h-full">
               {loadingTx ? (
-                <p className="text-xs text-white/65 text-center py-6">Memuat riwayat...</p>
+                <div className="min-h-[220px] flex items-center justify-center">
+                  <p className="text-xs text-white/65 text-center">Memuat riwayat...</p>
+                </div>
               ) : transactions.length === 0 ? (
-                <p className="text-xs text-white/65 text-center py-6">
-                  Belum ada riwayat transaksi chip.
-                </p>
+                <div className="min-h-[220px] flex items-center justify-center">
+                  <p className="text-xs text-white/65 text-center">
+                    Belum ada riwayat transaksi chip.
+                  </p>
+                </div>
               ) : (
                 transactions.map((tx) => (
                   <div
@@ -403,13 +422,15 @@ export function ProfileModal({ compact, onClose }: { compact: boolean; onClose: 
           )}
 
           {tab === 'blocked' && (
-            <div className="space-y-2">
+            <div className="space-y-2 min-h-full">
               {user.blockedUserIds.length === 0 ? (
-                <p className="text-xs text-white/65 text-center py-6">
-                  {lang === 'id'
-                    ? 'Tidak ada pemain yang kamu blokir.'
-                    : 'You have not blocked any players.'}
-                </p>
+                <div className="min-h-[240px] flex items-center justify-center">
+                  <p className="text-xs text-white/65 text-center">
+                    {lang === 'id'
+                      ? 'Tidak ada pemain yang kamu blokir.'
+                      : 'You have not blocked any players.'}
+                  </p>
+                </div>
               ) : (
                 user.blockedUserIds.map((blockedId) => (
                   <div
@@ -429,6 +450,7 @@ export function ProfileModal({ compact, onClose }: { compact: boolean; onClose: 
               )}
             </div>
           )}
+          </div>
         </div>
       </div>
     </div>

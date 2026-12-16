@@ -27,6 +27,12 @@ import { InvitePlayerModal } from './InvitePlayerModal';
 import { PlayingCard } from './PlayingCard';
 import { PlayerProfileModal, PlayerProfileTarget } from './PlayerProfileModal';
 import { ProfileModal } from './ProfileModal';
+import {
+  AvatarSpeechBubble,
+  CAPSA_QUICK_EMOTES,
+  QuickEmotePicker,
+  TableThrowOverlay,
+} from './TableReactions';
 import { TurnGauge } from './TurnGauge';
 
 const QUICK_REACTIONS = ['Mantap!', 'Aduh!', 'Banting!', 'GG!'];
@@ -60,6 +66,8 @@ export function CapsaTable() {
     activeRoom,
     lastXpGain,
     chatMessages,
+    avatarBubbles,
+    tableThrows,
     shownCardsEvent,
     lang,
     soundEnabled,
@@ -1540,6 +1548,21 @@ export function CapsaTable() {
             />
           )}
 
+          {/* Real-time Throwable Props Flight + Impact Overlay */}
+          <TableThrowOverlay
+            throws={tableThrows}
+            compact={compact}
+            resolveCoords={(playerId) => {
+              const found = state.seats.find((s) => s.playerId === playerId);
+              if (!found) return null;
+              const rel = (found.seatIndex - mySeatIdx + 4) % 4;
+              if (rel === 0) return { x: 50, y: 98 };
+              if (rel === 1) return { x: 98, y: 50 };
+              if (rel === 2) return { x: 50, y: 2 };
+              return { x: 2, y: 50 };
+            }}
+          />
+
           {/* RIM-PERCHED SEAT ORBS (Top, Right, Left — Counter-Clockwise!) */}
           {/* Top Seat perched on upper rail */}
           <div
@@ -1569,6 +1592,7 @@ export function CapsaTable() {
                 cardStyle={cardStyle}
                 fourColor={fourColorDeck}
                 isBlocked={blockedSet.has(seatTop.playerId)}
+                speechBubble={avatarBubbles[seatTop.playerId]?.text}
                 onOpenProfile={() => openSeatProfile(seatTop)}
                 onToggleShowOff={() => toggleSeatShowOff(seatTop.seatIndex)}
               />
@@ -1605,6 +1629,7 @@ export function CapsaTable() {
                 cardStyle={cardStyle}
                 fourColor={fourColorDeck}
                 isBlocked={blockedSet.has(seatLeft.playerId)}
+                speechBubble={avatarBubbles[seatLeft.playerId]?.text}
                 onOpenProfile={() => openSeatProfile(seatLeft)}
                 onToggleShowOff={() => toggleSeatShowOff(seatLeft.seatIndex)}
               />
@@ -1641,6 +1666,7 @@ export function CapsaTable() {
                 cardStyle={cardStyle}
                 fourColor={fourColorDeck}
                 isBlocked={blockedSet.has(seatRight.playerId)}
+                speechBubble={avatarBubbles[seatRight.playerId]?.text}
                 onOpenProfile={() => openSeatProfile(seatRight)}
                 onToggleShowOff={() => toggleSeatShowOff(seatRight.seatIndex)}
               />
@@ -1656,6 +1682,13 @@ export function CapsaTable() {
                 compact ? '-bottom-4' : '-bottom-7'
               }`}
             >
+              {avatarBubbles[user.id] && (
+                <AvatarSpeechBubble
+                  text={avatarBubbles[user.id]!.text}
+                  compact={compact}
+                  position="bottom"
+                />
+              )}
               {/* Name & Chips Capsule facing inward above the orb (matches SeatOrb matte slate plate) */}
               <button
                 type="button"
@@ -1830,6 +1863,14 @@ export function CapsaTable() {
               </span>
             )}
           </button>
+
+          <QuickEmotePicker
+            emotes={CAPSA_QUICK_EMOTES}
+            compact={compact}
+            lang={lang}
+            variant="capsa"
+            onSend={(rx) => void sendChat(rx, true)}
+          />
 
           {isWaitingSpectator && (
             <button
@@ -2351,6 +2392,7 @@ function SeatOrb({
   cardStyle,
   fourColor,
   isBlocked,
+  speechBubble,
   onOpenProfile,
   onToggleShowOff,
 }: {
@@ -2378,6 +2420,7 @@ function SeatOrb({
   cardStyle: 'modern' | 'classic';
   fourColor: boolean;
   isBlocked: boolean;
+  speechBubble?: string;
   onOpenProfile: () => void;
   onToggleShowOff: () => void;
 }) {
@@ -2504,6 +2547,11 @@ function SeatOrb({
             <MiniCardPill key={cid} cardId={cid} cardStyle={cardStyle} fourColor={fourColor} />
           ))}
         </div>
+      )}
+
+      {/* Quick Reaction / Short Chat Speech Bubble right beside opponent avatar */}
+      {speechBubble && (
+        <AvatarSpeechBubble text={speechBubble} compact={compact} position={position} />
       )}
     </div>
   );

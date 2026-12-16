@@ -1,4 +1,4 @@
-import type { CapsaComboType, HoldemActionType } from '@arxenova/engine';
+import type { CapsaComboType, HoldemActionType, ThrowableItemId } from '@arxenova/engine';
 
 export type SfxKey =
   | 'deal'
@@ -424,6 +424,91 @@ class SoundPlayer {
     } else {
       this.synthTone(ctx, 261.63, 0, 0.11, 'triangle', 0.09);
       this.synthTone(ctx, 196.0, 0.06, 0.16, 'sine', 0.09);
+    }
+  }
+
+  /**
+   * Subtle crisp bubble pop when a player fires a quick reaction speech bubble.
+   */
+  playEmoteBubble(): void {
+    if (!this.enabled || typeof window === 'undefined') return;
+    const ctx = this.ensureContext();
+    if (!ctx) return;
+    this.synthTone(ctx, 520, 0, 0.055, 'sine', 0.08);
+    this.synthTone(ctx, 780, 0.032, 0.065, 'sine', 0.09);
+  }
+
+  /**
+   * Light air-whoosh when a throwable prop launches across the table.
+   */
+  playThrowLaunch(): void {
+    if (!this.enabled || typeof window === 'undefined') return;
+    const ctx = this.ensureContext();
+    if (!ctx) return;
+    this.synthCardFlipSwoosh(ctx, 0, 1150, 0.13);
+    this.synthTone(ctx, 320, 0.01, 0.08, 'sine', 0.05);
+  }
+
+  /**
+   * Distinct comical/celebratory impact sound tailored to each throwable tabletop item.
+   */
+  playThrowImpact(item: ThrowableItemId): void {
+    if (!this.enabled || typeof window === 'undefined') return;
+    const ctx = this.ensureContext();
+    if (!ctx) return;
+
+    switch (item) {
+      case 'tomato': {
+        // Juicy wet tomato splat
+        this.synthSlap(ctx, 240, 58, 0.24, 0.14);
+        this.synthCardFlipSwoosh(ctx, 0.015, 760, 0.2);
+        this.synthTone(ctx, 185, 0.04, 0.12, 'triangle', 0.11);
+        break;
+      }
+      case 'egg': {
+        // Crisp shell crack + soft yolk splash
+        this.synthWoodKnock(ctx, 0, 480, 0.22);
+        this.synthCardFlipSwoosh(ctx, 0.035, 1350, 0.18);
+        this.synthSlap(ctx, 210, 75, 0.14, 0.1);
+        break;
+      }
+      case 'rose': {
+        // Warm romantic harp glissando
+        this.synthArpeggio(ctx, [523.25, 659.25, 783.99, 987.77, 1318.51], 0.048, 0.34, 'sine', 0.12);
+        break;
+      }
+      case 'coffee': {
+        // Crisp ceramic saucer clink + cozy steam
+        this.synthChipClink(ctx, 0, 1.35, 0.18);
+        this.synthTone(ctx, 1046.5, 0.02, 0.14, 'sine', 0.08);
+        this.synthCardFlipSwoosh(ctx, 0.05, 2200, 0.08);
+        break;
+      }
+      case 'confetti': {
+        // Party popper crack + festive triple chime
+        this.synthSlap(ctx, 310, 90, 0.22, 0.09);
+        this.synthCardFlipSwoosh(ctx, 0.01, 2400, 0.16);
+        this.synthArpeggio(ctx, [659.25, 880, 1046.5, 1318.51], 0.04, 0.24, 'triangle', 0.12);
+        break;
+      }
+      case 'prank': {
+        // Comical cartoon spring boing + squelch
+        const start = ctx.currentTime;
+        const osc = ctx.createOscillator();
+        const gain = ctx.createGain();
+        osc.type = 'sawtooth';
+        osc.frequency.setValueAtTime(160, start);
+        osc.frequency.exponentialRampToValueAtTime(420, start + 0.09);
+        osc.frequency.exponentialRampToValueAtTime(115, start + 0.24);
+        gain.gain.setValueAtTime(0.14, start);
+        gain.gain.exponentialRampToValueAtTime(0.001, start + 0.26);
+        osc.connect(gain);
+        gain.connect(ctx.destination);
+        osc.start(start);
+        osc.stop(start + 0.27);
+        this.synthCardFlipSwoosh(ctx, 0.02, 620, 0.17);
+        break;
+      }
     }
   }
 

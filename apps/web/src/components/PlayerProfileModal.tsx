@@ -8,6 +8,7 @@ import {
 } from '@arxenova/engine';
 import { api } from '../lib/api';
 import { useAppStore } from '../store/useAppStore';
+import { THROWABLE_ITEMS, ThrowablePropSvg } from './TableReactions';
 
 export interface PlayerProfileTarget {
   playerId: string;
@@ -34,8 +35,18 @@ export function PlayerProfileModal({
   onReport,
   onFriendshipChange,
 }: PlayerProfileModalProps) {
-  const { user, token, lang, activeRoom, joinRoom, setBlockedUserIds, refreshFriends, showToast } =
-    useAppStore();
+  const {
+    user,
+    token,
+    lang,
+    activeRoom,
+    activeHoldemRoom,
+    joinRoom,
+    throwItem,
+    setBlockedUserIds,
+    refreshFriends,
+    showToast,
+  } = useAppStore();
   const [profile, setProfile] = useState<PublicPlayerProfile | null>(null);
   const [loading, setLoading] = useState(!target.isBot);
   const [error, setError] = useState<string | null>(null);
@@ -211,10 +222,10 @@ export function PlayerProfileModal({
       onClick={(e) => {
         if (e.target === e.currentTarget) onClose();
       }}
-      className="fixed inset-0 z-[80] bg-black/65 backdrop-blur-sm flex items-center justify-center p-3 text-[#f1f5ff]"
+      className="fixed inset-0 z-[80] bg-black/65 backdrop-blur-sm flex items-center justify-center p-3 text-[#f1f5ff] animate-backdrop-fade"
     >
       <div
-        className={`glass-panel rounded-3xl w-full max-w-md max-h-[90dvh] overflow-y-auto no-scrollbar ${
+        className={`glass-panel rounded-3xl w-full max-w-md max-h-[90dvh] overflow-y-auto no-scrollbar animate-modal-enter ${
           compact ? 'p-3.5 space-y-2.5' : 'p-5 space-y-4'
         }`}
       >
@@ -303,6 +314,43 @@ export function PlayerProfileModal({
             {chips.toLocaleString()}
           </span>
         </div>
+
+        {/* Throwable Tabletop Props Bar (available in both Capsa & Hold'em against humans & bots) */}
+        {!isMe && Boolean(activeRoom || activeHoldemRoom) && (
+          <div className="rounded-2xl bg-[#242e42]/80 border border-white/12 px-3 py-2 space-y-1.5">
+            <div className="flex items-center justify-between">
+              <span className="text-[10px] font-extrabold uppercase tracking-wider text-[#ffe399]">
+                {lang === 'id' ? 'Lempar Item ke Pemain' : 'Throw Tabletop Item'}
+              </span>
+              <span className="text-[10px] text-white/60">
+                {lang === 'id' ? 'Gratis • Real-time' : 'Free • Live'}
+              </span>
+            </div>
+            <div className="grid grid-cols-6 gap-1.5">
+              {THROWABLE_ITEMS.map((prop) => {
+                const label = lang === 'id' ? prop.labelId : prop.labelEn;
+                return (
+                  <button
+                    key={prop.id}
+                    type="button"
+                    data-sfx="none"
+                    onClick={() => {
+                      void throwItem(target.playerId, prop.id);
+                      onClose();
+                    }}
+                    title={`${lang === 'id' ? 'Lempar' : 'Throw'} ${label}`}
+                    className="rounded-xl bg-[#2f3c56] hover:bg-[#3a4a69] border border-white/12 py-1.5 px-1 flex flex-col items-center justify-center gap-0.5 transition-transform active:scale-95"
+                  >
+                    <ThrowablePropSvg item={prop.id} size={compact ? 22 : 26} />
+                    <span className="text-[9px] font-bold text-[#e6eeff] leading-none truncate max-w-full">
+                      {label}
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+        )}
 
         {/* Body */}
         {target.isBot ? (

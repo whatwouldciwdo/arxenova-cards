@@ -2,6 +2,7 @@ import { FormEvent, useCallback, useEffect, useState } from 'react';
 import type { PlayerReport, ReportReason, UserProfile } from '@arxenova/engine';
 import { api } from '../lib/api';
 import { useAppStore } from '../store/useAppStore';
+import { SlidingTabs } from './SlidingTabs';
 
 type AdminTab = 'inject' | 'reports';
 
@@ -17,6 +18,7 @@ const QUICK_AMOUNTS = [
 export function AdminModal({ compact, onClose }: { compact: boolean; onClose: () => void }) {
   const { token, showToast, refreshUser } = useAppStore();
   const [tab, setTab] = useState<AdminTab>('inject');
+  const [tabDir, setTabDir] = useState<'forward' | 'backward' | null>(null);
 
   // Users / Chip Injection state
   const [search, setSearch] = useState('');
@@ -67,6 +69,14 @@ export function AdminModal({ compact, onClose }: { compact: boolean; onClose: ()
     if (tab === 'inject') void fetchUsers(search);
     else void fetchReports();
   }, [tab]);
+
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') onClose();
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [onClose]);
 
   const selectedUser = users.find((u) => u.id === selectedUserId) ?? null;
 
@@ -121,11 +131,14 @@ export function AdminModal({ compact, onClose }: { compact: boolean; onClose: ()
       role="dialog"
       aria-modal="true"
       aria-labelledby="admin-modal-title"
-      className="fixed inset-0 z-50 bg-black/65 backdrop-blur-sm flex items-center justify-center p-2.5"
+      onClick={(e) => {
+        if (e.target === e.currentTarget) onClose();
+      }}
+      className="fixed inset-0 z-[70] bg-black/65 backdrop-blur-sm flex items-center justify-center p-2.5 animate-backdrop-fade"
     >
       <div
-        className={`glass-panel rounded-3xl w-full max-w-3xl max-h-[90dvh] flex flex-col overflow-hidden ${
-          compact ? 'p-3.5 space-y-2' : 'p-5 space-y-3.5'
+        className={`glass-panel rounded-3xl w-full max-w-3xl flex flex-col overflow-hidden animate-modal-enter ${
+          compact ? 'h-[88dvh] p-3.5 space-y-2' : 'h-[min(560px,88dvh)] p-5 space-y-3.5'
         }`}
       >
         {/* Header */}
@@ -153,38 +166,38 @@ export function AdminModal({ compact, onClose }: { compact: boolean; onClose: ()
         </div>
 
         {/* Tabs */}
-        <div className="inline-flex items-center self-start rounded-full bg-[#242e42]/80 border border-white/15 p-0.5 shrink-0">
-          <button
-            type="button"
-            onClick={() => setTab('inject')}
-            className={`rounded-full font-black transition-all ${
-              compact ? 'min-h-[26px] px-3 text-[10px]' : 'min-h-[32px] px-4 text-xs'
-            } ${
-              tab === 'inject'
-                ? 'bg-gradient-to-r from-[#f6d57a] to-[#d4a24c] text-[#1d1404] shadow'
-                : 'text-white/75 hover:text-white'
-            }`}
-          >
-            Suntik Chip
-          </button>
-          <button
-            type="button"
-            onClick={() => setTab('reports')}
-            className={`rounded-full font-black transition-all ${
-              compact ? 'min-h-[26px] px-3 text-[10px]' : 'min-h-[32px] px-4 text-xs'
-            } ${
-              tab === 'reports'
-                ? 'bg-gradient-to-r from-[#f6d57a] to-[#d4a24c] text-[#1d1404] shadow'
-                : 'text-white/75 hover:text-white'
-            }`}
-          >
-            Laporan Pemain ({reports.filter((r) => r.status === 'open').length})
-          </button>
-        </div>
+        <SlidingTabs<AdminTab>
+          value={tab}
+          compact={compact}
+          accent="gold"
+          ariaLabel="Navigasi Admin"
+          items={[
+            { id: 'inject', label: 'Suntik Chip' },
+            {
+              id: 'reports',
+              label: 'Laporan Pemain',
+              badge: reports.filter((r) => r.status === 'open').length,
+            },
+          ]}
+          onChange={(next, dir) => {
+            setTabDir(dir);
+            setTab(next);
+          }}
+        />
 
         {/* Body */}
         {tab === 'inject' ? (
-          <div className="flex-1 min-h-0 grid grid-cols-2 gap-3 overflow-hidden">
+          <div
+            key="inject"
+            role="tabpanel"
+            className={`flex-1 min-h-0 grid grid-cols-2 gap-3 overflow-hidden ${
+              tabDir === 'forward'
+                ? 'animate-tab-from-right'
+                : tabDir === 'backward'
+                  ? 'animate-tab-from-left'
+                  : ''
+            }`}
+          >
             {/* Left: User Search & List */}
             <div className="flex flex-col min-h-0 space-y-2">
               <form onSubmit={handleSearchSubmit} className="flex gap-1.5 shrink-0">
@@ -346,13 +359,27 @@ export function AdminModal({ compact, onClose }: { compact: boolean; onClose: ()
             </form>
           </div>
         ) : (
-          <div className="flex-1 min-h-0 overflow-y-auto no-scrollbar space-y-2">
+          <div
+            key="reports"
+            role="tabpanel"
+            className={`flex-1 min-h-0 overflow-y-auto overflow-x-hidden no-scrollbar space-y-2 ${
+              tabDir === 'forward'
+                ? 'animate-tab-from-right'
+                : tabDir === 'backward'
+                  ? 'animate-tab-from-left'
+                  : ''
+            }`}
+          >
             {loadingReports ? (
-              <p className="text-xs text-white/65 text-center py-6">Memuat laporan...</p>
+              <div className="min-h-[220px] flex items-center justify-center">
+                <p className="text-xs text-white/65 text-center">Memuat laporan...</p>
+              </div>
             ) : reports.length === 0 ? (
-              <p className="text-xs text-white/65 text-center py-6">
-                Belum ada laporan pemain masuk.
-              </p>
+              <div className="min-h-[220px] flex items-center justify-center">
+                <p className="text-xs text-white/65 text-center">
+                  Belum ada laporan pemain masuk.
+                </p>
+              </div>
             ) : (
               reports.map((rep) => (
                 <div

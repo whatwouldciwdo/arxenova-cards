@@ -602,6 +602,147 @@
   animation: floatSettlementDelta 1200ms cubic-bezier(0.22, 1, 0.36, 1) forwards;
 }
 
+/* Throwable Tabletop Prop Flight + Impact Burst + Avatar Quick Speech Bubble */
+@keyframes propThrowFly {
+  0% {
+    left: var(--prop-sx, 50%);
+    top: var(--prop-sy, 90%);
+    opacity: 0;
+    transform: translate(-50%, -50%) scale(0.65) rotate(-25deg);
+  }
+  15% {
+    opacity: 1;
+    transform: translate(-50%, -62%) scale(1.12) rotate(35deg);
+  }
+  52% {
+    opacity: 1;
+    transform: translate(-50%, -88%) scale(1.22) rotate(165deg);
+  }
+  92% {
+    left: var(--prop-ex, 50%);
+    top: var(--prop-ey, 10%);
+    opacity: 1;
+    transform: translate(-50%, -50%) scale(1.02) rotate(320deg);
+  }
+  100% {
+    left: var(--prop-ex, 50%);
+    top: var(--prop-ey, 10%);
+    opacity: 0;
+    transform: translate(-50%, -50%) scale(0.75) rotate(340deg);
+  }
+}
+
+.animate-prop-fly {
+  position: absolute;
+  left: var(--prop-sx, 50%);
+  top: var(--prop-sy, 90%);
+  opacity: 0;
+  animation: propThrowFly 540ms cubic-bezier(0.22, 0.85, 0.32, 1) forwards;
+}
+
+@keyframes propImpactBurst {
+  0% {
+    opacity: 0;
+    transform: translate(-50%, -50%) scale(0.35);
+  }
+  18% {
+    opacity: 1;
+    transform: translate(-50%, -50%) scale(1.18);
+  }
+  34% {
+    opacity: 1;
+    transform: translate(-50%, -50%) scale(0.96);
+  }
+  78% {
+    opacity: 1;
+    transform: translate(-50%, -50%) scale(1);
+  }
+  100% {
+    opacity: 0;
+    transform: translate(-50%, -44%) scale(0.92);
+  }
+}
+
+.animate-prop-impact {
+  position: absolute;
+  opacity: 0;
+  animation: propImpactBurst 1050ms cubic-bezier(0.22, 1, 0.36, 1) 500ms forwards;
+}
+
+@keyframes bubblePopIn {
+  0% {
+    opacity: 0;
+    transform: scale(0.78) translateY(5px);
+  }
+  100% {
+    opacity: 1;
+    transform: scale(1) translateY(0);
+  }
+}
+
+.animate-bubble-pop {
+  animation: bubblePopIn 180ms cubic-bezier(0.22, 1, 0.36, 1) forwards;
+}
+
+/* Smooth Directional Tab Panel & Modal Transitions */
+@keyframes tabSlideFromRight {
+  0% {
+    opacity: 0;
+    transform: translateX(22px);
+  }
+  100% {
+    opacity: 1;
+    transform: translateX(0);
+  }
+}
+
+@keyframes tabSlideFromLeft {
+  0% {
+    opacity: 0;
+    transform: translateX(-22px);
+  }
+  100% {
+    opacity: 1;
+    transform: translateX(0);
+  }
+}
+
+.animate-tab-from-right {
+  animation: tabSlideFromRight 240ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.animate-tab-from-left {
+  animation: tabSlideFromLeft 240ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+@keyframes modalEnter {
+  0% {
+    opacity: 0;
+    transform: translateY(10px) scale(0.975);
+  }
+  100% {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+.animate-modal-enter {
+  animation: modalEnter 210ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+@keyframes backdropFade {
+  0% {
+    opacity: 0;
+  }
+  100% {
+    opacity: 1;
+  }
+}
+
+.animate-backdrop-fade {
+  animation: backdropFade 180ms ease-out both;
+}
+
 /* Texas Hold'em Poker Dealing, 3D Board Flip & Turn Spotlight Animations */
 .poker-perspective {
   perspective: 950px;
@@ -904,7 +1045,8 @@
 @media (prefers-reduced-motion: reduce) {
   .animate-deal-fly,
   .animate-deal-deck,
-  .animate-poker-deal-packet {
+  .animate-poker-deal-packet,
+  .animate-prop-fly {
     animation: none;
     opacity: 0;
   }
@@ -926,6 +1068,12 @@
   .animate-toast-in,
   .animate-chip-fly,
   .animate-float-delta,
+  .animate-prop-impact,
+  .animate-bubble-pop,
+  .animate-tab-from-right,
+  .animate-tab-from-left,
+  .animate-modal-enter,
+  .animate-backdrop-fade,
   .animate-result-modal-in,
   .animate-result-row-in,
   .animate-score-land,

@@ -4,6 +4,7 @@ import type { FriendshipStatus, PublicPlayerProfile } from '@arxenova/engine';
 import { api } from '../lib/api';
 import { useAppStore } from '../store/useAppStore';
 import { PlayerProfileModal, PlayerProfileTarget } from './PlayerProfileModal';
+import { SlidingTabs } from './SlidingTabs';
 
 type SocialTab = 'search' | 'friends';
 
@@ -16,6 +17,7 @@ interface FriendsModalProps {
 export function FriendsModal({ compact, initialTab = 'search', onClose }: FriendsModalProps) {
   const { user, token, lang, friends, joinRoom, refreshFriends, showToast } = useAppStore();
   const [tab, setTab] = useState<SocialTab>(initialTab);
+  const [tabDir, setTabDir] = useState<'forward' | 'backward' | null>(null);
   const [query, setQuery] = useState('');
   const [results, setResults] = useState<PublicPlayerProfile[]>([]);
   const [searching, setSearching] = useState(false);
@@ -167,11 +169,11 @@ export function FriendsModal({ compact, initialTab = 'search', onClose }: Friend
         onClick={(e) => {
           if (e.target === e.currentTarget) onClose();
         }}
-        className="fixed inset-0 z-[70] bg-black/65 backdrop-blur-sm flex items-center justify-center p-2.5 text-[#f1f5ff]"
+        className="fixed inset-0 z-[70] bg-black/65 backdrop-blur-sm flex items-center justify-center p-2.5 text-[#f1f5ff] animate-backdrop-fade"
       >
         <div
-          className={`glass-panel rounded-3xl w-full max-w-2xl max-h-[90dvh] flex flex-col overflow-hidden ${
-            compact ? 'p-3.5 space-y-2' : 'p-5 space-y-3.5'
+          className={`glass-panel rounded-3xl w-full max-w-2xl flex flex-col overflow-hidden animate-modal-enter ${
+            compact ? 'h-[88dvh] p-3.5 space-y-2' : 'h-[min(560px,88dvh)] p-5 space-y-3.5'
           }`}
         >
           {/* Header */}
@@ -198,46 +200,39 @@ export function FriendsModal({ compact, initialTab = 'search', onClose }: Friend
             </button>
           </div>
 
-          {/* Segmented Tabs */}
-          <div className="inline-flex items-center self-start rounded-full bg-[#242e42]/80 border border-white/15 p-0.5 shrink-0">
-            <button
-              type="button"
-              onClick={() => setTab('search')}
-              className={`rounded-full font-black transition-all ${
-                compact ? 'min-h-[26px] px-3 text-[10px]' : 'min-h-[32px] px-4 text-xs'
-              } ${
-                tab === 'search'
-                  ? 'bg-gradient-to-r from-[#63e6be] to-[#50b8f7] text-[#0f2033] shadow'
-                  : 'text-white/75 hover:text-white'
-              }`}
-            >
-              {lang === 'id' ? 'Cari Username' : 'Search Username'}
-            </button>
-            <button
-              type="button"
-              onClick={() => setTab('friends')}
-              className={`rounded-full font-black transition-all flex items-center gap-1.5 ${
-                compact ? 'min-h-[26px] px-3 text-[10px]' : 'min-h-[32px] px-4 text-xs'
-              } ${
-                tab === 'friends'
-                  ? 'bg-gradient-to-r from-[#63e6be] to-[#50b8f7] text-[#0f2033] shadow'
-                  : 'text-white/75 hover:text-white'
-              }`}
-            >
-              <span>
-                {lang === 'id' ? 'Teman' : 'Friends'} ({accepted.length})
-              </span>
-              {incoming.length > 0 && (
-                <span className="min-w-[16px] h-4 px-1 rounded-full bg-[#f06595] text-white text-[9px] font-black flex items-center justify-center">
-                  {incoming.length}
-                </span>
-              )}
-            </button>
-          </div>
+          {/* Sliding Segmented Tabs */}
+          <SlidingTabs<SocialTab>
+            value={tab}
+            compact={compact}
+            accent="cyan"
+            ariaLabel={lang === 'id' ? 'Navigasi Teman' : 'Friends Navigation'}
+            items={[
+              { id: 'search', label: lang === 'id' ? 'Cari Username' : 'Search Username' },
+              {
+                id: 'friends',
+                label: `${lang === 'id' ? 'Teman' : 'Friends'} (${accepted.length})`,
+                badge: incoming.length,
+              },
+            ]}
+            onChange={(next, dir) => {
+              setTabDir(dir);
+              setTab(next);
+            }}
+          />
 
           {/* TAB 1: SEARCH BY USERNAME */}
           {tab === 'search' && (
-            <div className="flex-1 min-h-0 flex flex-col space-y-2.5 overflow-hidden">
+            <div
+              key="search"
+              role="tabpanel"
+              className={`flex-1 min-h-0 flex flex-col space-y-2.5 overflow-hidden ${
+                tabDir === 'forward'
+                  ? 'animate-tab-from-right'
+                  : tabDir === 'backward'
+                    ? 'animate-tab-from-left'
+                    : ''
+              }`}
+            >
               <form onSubmit={handleSearchSubmit} className="flex gap-2 shrink-0">
                 <div className="relative flex-1 min-w-0">
                   <span className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-[#63e6be] font-black text-xs">
@@ -389,7 +384,17 @@ export function FriendsModal({ compact, initialTab = 'search', onClose }: Friend
 
           {/* TAB 2: FRIENDS & REQUESTS */}
           {tab === 'friends' && (
-            <div className="flex-1 min-h-0 overflow-y-auto no-scrollbar space-y-3 pr-0.5">
+            <div
+              key="friends"
+              role="tabpanel"
+              className={`flex-1 min-h-0 overflow-y-auto overflow-x-hidden no-scrollbar space-y-3 pr-0.5 ${
+                tabDir === 'forward'
+                  ? 'animate-tab-from-right'
+                  : tabDir === 'backward'
+                    ? 'animate-tab-from-left'
+                    : ''
+              }`}
+            >
               {/* Incoming Requests */}
               {incoming.length > 0 && (
                 <div className="space-y-1.5">

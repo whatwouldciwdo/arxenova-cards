@@ -15,6 +15,12 @@ import { InvitePlayerModal } from './InvitePlayerModal';
 import { PlayingCard } from './PlayingCard';
 import { PlayerProfileModal, PlayerProfileTarget } from './PlayerProfileModal';
 import { ProfileModal } from './ProfileModal';
+import {
+  AvatarSpeechBubble,
+  HOLDEM_QUICK_EMOTES,
+  QuickEmotePicker,
+  TableThrowOverlay,
+} from './TableReactions';
 import { TurnGauge } from './TurnGauge';
 
 const QUICK_REACTIONS = ['Nice hand!', 'All-in!', 'Whoa!', 'GG!'];
@@ -48,6 +54,8 @@ export function HoldemTable() {
     activeHoldemRoom,
     lastXpGain,
     chatMessages,
+    avatarBubbles,
+    tableThrows,
     lang,
     soundEnabled,
     fourColorDeck,
@@ -1128,9 +1136,28 @@ export function HoldemTable() {
             />
           )}
 
+          {/* Real-time Throwable Props Flight + Impact Overlay */}
+          <TableThrowOverlay
+            throws={tableThrows}
+            compact={compact}
+            resolveCoords={(playerId) => {
+              if (mySeat && mySeat.playerId === playerId) return { x: 50, y: 98 };
+              const oppIdx = opponentSeats.findIndex((s) => s.playerId === playerId);
+              if (oppIdx >= 0) return getOpponentSeatPosition(opponentSeats.length, oppIdx);
+              return null;
+            }}
+          />
+
           {/* MY AVATAR ORB PERCHED ON BOTTOM CENTER OF THE OVAL RAIL (Reference Seat 1!) */}
           {!isWaitingSpectator && mySeat && (
             <div className="absolute left-1/2 -translate-x-1/2 top-[99%] -translate-y-1/2 z-30 flex flex-col items-center">
+              {avatarBubbles[user.id] && (
+                <AvatarSpeechBubble
+                  text={avatarBubbles[user.id]!.text}
+                  compact={compact}
+                  position="bottom"
+                />
+              )}
               <button
                 type="button"
                 onClick={() => setShowMyProfile(true)}
@@ -1255,6 +1282,13 @@ export function HoldemTable() {
                     })
                   }
                 />
+                {avatarBubbles[seat.playerId] && (
+                  <AvatarSpeechBubble
+                    text={avatarBubbles[seat.playerId]!.text}
+                    compact={compact}
+                    position={coords.y < 30 ? 'top' : coords.x < 45 ? 'left' : 'right'}
+                  />
+                )}
               </div>
             );
           })}
@@ -1294,6 +1328,14 @@ export function HoldemTable() {
             </span>
           )}
         </button>
+
+        <QuickEmotePicker
+          emotes={HOLDEM_QUICK_EMOTES}
+          compact={compact}
+          lang={lang}
+          variant="holdem"
+          onSend={(rx) => void sendChat(rx, true)}
+        />
 
         {/* Reference Chip Stack Pill with Attached Claymorphic '+' Top-Up Button */}
         <div

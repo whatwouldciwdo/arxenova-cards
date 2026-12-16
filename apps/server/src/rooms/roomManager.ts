@@ -27,6 +27,8 @@ import {
   SocialNotice,
   startCapsaRound,
   submitPrePlayShowDecision,
+  TableThrowEvent,
+  ThrowableItemId,
   toCapsaClientState,
   WaitingPlayerSummary,
 } from '@arxenova/engine';
@@ -47,6 +49,15 @@ const BOT_PROFILES = [
 ];
 
 const BLOCKED_WORDS = ['anjing', 'bangsat', 'kontol', 'memek', 'tolol', 'goblok', 'fuck', 'shit'];
+const VALID_THROW_ITEMS = new Set<ThrowableItemId>([
+  'tomato',
+  'egg',
+  'rose',
+  'coffee',
+  'confetti',
+  'prank',
+]);
+const THROW_COOLDOWN_MS = 1_100;
 
 interface RoomMember {
   playerId: string;
@@ -91,6 +102,7 @@ export class RoomManager {
   private inviteIndex = new Map<string, string>(); // inviteCode -> roomId
   private userRoomMap = new Map<string, string>(); // userId -> roomId
   private userSockets = new Map<string, Set<string>>(); // userId -> Set<socketId>
+  private lastThrowAt = new Map<string, number>(); // userId -> timestamp
   private holdem: HoldemController;
 
   constructor(
@@ -1102,6 +1114,69 @@ export class RoomManager {
         timestamp: Date.now(),
       };
       this.io.to(roomId).emit('chat:message', msg);
+      ack?.({ ok: true });
+    });
+
+    socket.on('table:throw', (payload, ack) => {
+      const capsaRoom = this.getUserRoom(user.id);
+      const holdemRoom = capsaRoom ? null : this.holdem.getUserRoom(user.id);
+      const roomId = capsaRoom?.roomId ?? holdemRoom?.roomId;
+      if (!roomId) {
+        ack?.({ ok: false, error: 'Tidak berada di meja.' });
+        return;
+      }
+
+      const item = payload?.item;
+      if (!VALID_THROW_ITEMS.has(item)) {
+        ack?.({ ok: false, error: 'Item lemparan tidak valid.' });
+        return;
+      }
+
+      const targetId = typeof payload?.targetId === 'string' ? payload.targetId.trim() : '';
+      if (!targetId || targetId === user.id) {
+        ack?.({ ok: false, error: 'Pilih pemain lain untuk dilempar.' });
+        return;
+      }
+
+      const targetExists = capsaRoom
+        ? capsaRoom.members.some((m) => m.playerId === targetId) ||
+          (capsaRoom.engine?.seats.some((s) => s.playerId === targetId) ?? false)
+        : holdemRoom
+          ? holdemRoom.members.some((m) => m.playerId === targetId) ||
+            (holdemRoom.engine?.seats.some((s) => s.playerId === targetId) ?? false)
+          : false;
+
+      if (!targetExists) {
+        ack?.({ ok: false, error: 'Pemain target tidak berada di meja ini.' });
+        return;
+      }
+
+      const now = Date.now();
+      const last = this.lastThrowAt.get(user.id) ?? 0;
+      if (now - last < THROW_COOLDOWN_MS) {
+        ack?.({ ok: false, error: 'Tunggu sebentar sebelum melempar lagi.' });
+        return;
+      }
+      this.lastThrowAt.set(user.id, now);
+
+      const senderName =
+        (capsaRoom
+          ? (
+              capsaRoom.members.find((m) => m.playerId === user.id) ??
+              capsaRoom.waitingQueue.find((m) => m.playerId === user.id)
+            )?.displayName
+          : this.holdem.getChatSenderName(roomId, user.id)) ?? user.displayName;
+
+      const ev: TableThrowEvent = {
+        id: crypto.randomUUID(),
+        roomId,
+        senderId: user.id,
+        senderName,
+        targetId,
+        item,
+        timestamp: now,
+      };
+      this.io.to(roomId).emit('table:thrown', ev);
       ack?.({ ok: true });
     });
 
