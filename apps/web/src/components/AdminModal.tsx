@@ -16,11 +16,11 @@ const QUICK_AMOUNTS = [
 ];
 
 export function AdminModal({ compact, onClose }: { compact: boolean; onClose: () => void }) {
-  const { token, showToast, refreshUser } = useAppStore();
+  const { user: currentUser, token, showToast, refreshUser } = useAppStore();
   const [tab, setTab] = useState<AdminTab>('inject');
   const [tabDir, setTabDir] = useState<'forward' | 'backward' | null>(null);
 
-  // Users / Chip Injection state
+  // Users / Chip Injection & Account Deletion state
   const [search, setSearch] = useState('');
   const [users, setUsers] = useState<UserProfile[]>([]);
   const [loadingUsers, setLoadingUsers] = useState(false);
@@ -28,6 +28,8 @@ export function AdminModal({ compact, onClose }: { compact: boolean; onClose: ()
   const [amountInput, setAmountInput] = useState<string>('500000');
   const [noteInput, setNoteInput] = useState<string>('');
   const [injecting, setInjecting] = useState(false);
+  const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
+  const [deleting, setDeleting] = useState(false);
 
   // Reports state
   const [reports, setReports] = useState<PlayerReport[]>([]);
@@ -78,7 +80,32 @@ export function AdminModal({ compact, onClose }: { compact: boolean; onClose: ()
     return () => window.removeEventListener('keydown', onKey);
   }, [onClose]);
 
+  useEffect(() => {
+    setConfirmDeleteId(null);
+  }, [selectedUserId]);
+
   const selectedUser = users.find((u) => u.id === selectedUserId) ?? null;
+  const canDeleteSelected =
+    Boolean(selectedUser) &&
+    selectedUser!.role !== 'admin' &&
+    selectedUser!.id !== currentUser?.id;
+
+  async function handleDeleteUser() {
+    if (!token || !selectedUser || !canDeleteSelected || deleting) return;
+    setDeleting(true);
+    try {
+      const res = await api.adminDeleteUser(token, selectedUser.id);
+      const remaining = users.filter((u) => u.id !== res.deletedUserId);
+      setUsers(remaining);
+      setSelectedUserId(remaining[0]?.id ?? '');
+      setConfirmDeleteId(null);
+      showToast(`Akun ${res.displayName} (@${res.username}) berhasil dihapus.`);
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Gagal menghapus akun pemain.');
+    } finally {
+      setDeleting(false);
+    }
+  }
 
   async function handleSearchSubmit(e: FormEvent) {
     e.preventDefault();
@@ -152,7 +179,7 @@ export function AdminModal({ compact, onClose }: { compact: boolean; onClose: ()
                 Panel Admin Arxenova
               </h2>
               <p className="text-[10px] text-white/70">
-                Kelola suntik chip pengguna secara real-time &amp; tinjau laporan pemain
+                Kelola chip, akun pemain, &amp; tinjau laporan secara real-time
               </p>
             </div>
           </div>
@@ -172,7 +199,7 @@ export function AdminModal({ compact, onClose }: { compact: boolean; onClose: ()
           accent="gold"
           ariaLabel="Navigasi Admin"
           items={[
-            { id: 'inject', label: 'Suntik Chip' },
+            { id: 'inject', label: 'Kelola Pemain' },
             {
               id: 'reports',
               label: 'Laporan Pemain',
@@ -341,19 +368,64 @@ export function AdminModal({ compact, onClose }: { compact: boolean; onClose: ()
                     </div>
                   </div>
 
-                  <button
-                    type="submit"
-                    disabled={injecting}
-                    className={`w-full sculpt-btn-gold rounded-2xl text-[#1d1404] font-black disabled:opacity-50 ${
-                      compact ? 'min-h-[34px] text-xs' : 'min-h-[42px] text-sm'
-                    }`}
-                  >
-                    {injecting ? 'Memproses...' : 'Suntik Chip Sekarang'}
-                  </button>
+                  <div className="space-y-2 pt-1">
+                    <button
+                      type="submit"
+                      disabled={injecting || deleting}
+                      className={`w-full sculpt-btn-gold rounded-2xl text-[#1d1404] font-black disabled:opacity-50 ${
+                        compact ? 'min-h-[34px] text-xs' : 'min-h-[42px] text-sm'
+                      }`}
+                    >
+                      {injecting ? 'Memproses...' : 'Suntik Chip Sekarang'}
+                    </button>
+
+                    <div className="pt-2 border-t border-white/10">
+                      {!canDeleteSelected ? (
+                        <p className="text-[10px] text-white/50 text-center">
+                          Akun Admin dilindungi dan tidak dapat dihapus.
+                        </p>
+                      ) : confirmDeleteId === selectedUser.id ? (
+                        <div className="rounded-xl bg-[#c2255c]/20 border border-[#ff87a6]/45 p-2 space-y-1.5">
+                          <p className="text-[10px] font-bold text-[#ffe3ec] leading-snug">
+                            Hapus permanen <span className="text-white">@{selectedUser.username}</span>? Semua chip &amp; riwayat akun ini akan hilang.
+                          </p>
+                          <div className="grid grid-cols-2 gap-1.5">
+                            <button
+                              type="button"
+                              disabled={deleting}
+                              onClick={() => setConfirmDeleteId(null)}
+                              className="sculpt-btn min-h-[28px] rounded-xl text-[11px] font-bold text-white disabled:opacity-50"
+                            >
+                              Batal
+                            </button>
+                            <button
+                              type="button"
+                              disabled={deleting}
+                              onClick={() => void handleDeleteUser()}
+                              className="min-h-[28px] rounded-xl bg-[#c2255c] hover:bg-[#a61e4d] text-white text-[11px] font-black transition-colors disabled:opacity-50"
+                            >
+                              {deleting ? 'Menghapus...' : 'Ya, Hapus'}
+                            </button>
+                          </div>
+                        </div>
+                      ) : (
+                        <button
+                          type="button"
+                          disabled={injecting || deleting}
+                          onClick={() => setConfirmDeleteId(selectedUser.id)}
+                          className={`w-full rounded-xl border border-[#ff87a6]/40 bg-[#c2255c]/20 hover:bg-[#c2255c]/35 text-[#ffd6e3] font-bold transition-colors disabled:opacity-50 ${
+                            compact ? 'min-h-[28px] text-[10px]' : 'min-h-[32px] text-xs'
+                          }`}
+                        >
+                          Hapus Akun Pemain
+                        </button>
+                      )}
+                    </div>
+                  </div>
                 </>
               ) : (
                 <p className="text-xs text-white/65 text-center my-auto">
-                  Pilih pengguna di sebelah kiri untuk menyuntik chip.
+                  Pilih pengguna di sebelah kiri untuk mengelola chip atau menghapus akun.
                 </p>
               )}
             </form>

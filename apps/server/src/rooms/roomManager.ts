@@ -174,6 +174,41 @@ export class RoomManager {
     return new Set(this.userSockets.keys());
   }
 
+  forceKickUser(userId: string, notice: string): void {
+    const roomId = this.userRoomMap.get(userId);
+    if (roomId) {
+      if (this.holdem.hasRoom(roomId)) {
+        this.holdem.forceRemoveUser(userId);
+      } else {
+        const room = this.rooms.get(roomId);
+        const sids = this.userSockets.get(userId);
+        if (sids) {
+          for (const sid of sids) {
+            this.io.sockets.sockets.get(sid)?.leave(roomId);
+          }
+        }
+        if (room) {
+          this.removeMemberFromRoom(room, userId);
+        } else {
+          this.userRoomMap.delete(userId);
+        }
+      }
+    }
+
+    this.lastThrowAt.delete(userId);
+    const socketIds = this.userSockets.get(userId);
+    if (socketIds) {
+      for (const sid of [...socketIds]) {
+        const sock = this.io.sockets.sockets.get(sid);
+        if (sock) {
+          sock.emit('error:notice', { message: notice });
+          sock.disconnect(true);
+        }
+      }
+      this.userSockets.delete(userId);
+    }
+  }
+
   getPlayerRoomPresence(userId: string): PlayerRoomPresence | undefined {
     const room = this.getUserRoom(userId);
     if (!room) return this.holdem.getPlayerRoomPresence(userId);

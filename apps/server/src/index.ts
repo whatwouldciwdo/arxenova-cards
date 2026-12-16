@@ -254,12 +254,14 @@ app.get('/api/players/search', async (req, res) => {
     const user = await requireUser(req, res);
     if (!user) return;
     const q = typeof req.query.q === 'string' ? req.query.q : '';
+    const onlineOnly = req.query.onlineOnly === 'true' || req.query.onlineOnly === '1';
     const players = await db.searchPlayersByUsername(
       q,
       user.id,
       roomManager.getOnlineUserIds(),
       24,
       (uid) => roomManager.getPlayerRoomPresence(uid),
+      onlineOnly,
     );
     res.json({ players });
   } catch (err) {
@@ -534,6 +536,39 @@ app.post('/api/admin/inject-chips', async (req, res) => {
   } catch (err) {
     console.error('[API] POST /api/admin/inject-chips error:', err);
     res.status(500).json({ error: 'Gagal menyuntikkan chip.' });
+  }
+});
+
+app.delete('/api/admin/users/:userId', async (req, res) => {
+  try {
+    const admin = await requireAdmin(req, res);
+    if (!admin) return;
+    const targetUserId = String(req.params.userId || '').trim();
+    if (!targetUserId) {
+      res.status(400).json({ error: 'ID pengguna tidak valid.' });
+      return;
+    }
+
+    const result = await db.deleteUser(targetUserId, admin.id);
+    if (!result.ok) {
+      res.status(400).json({ error: result.error });
+      return;
+    }
+
+    roomManager.forceKickUser(
+      result.deletedUser.id,
+      'Akun kamu telah dihapus oleh Admin.',
+    );
+
+    res.json({
+      ok: true,
+      deletedUserId: result.deletedUser.id,
+      displayName: result.deletedUser.displayName,
+      username: result.deletedUser.username,
+    });
+  } catch (err) {
+    console.error('[API] DELETE /api/admin/users/:userId error:', err);
+    res.status(500).json({ error: 'Gagal menghapus akun pengguna.' });
   }
 });
 

@@ -1078,6 +1078,83 @@ export class Database {
     return { ok: true, user: saved, delta: actualDelta, transaction: tx };
   }
 
+  async deleteUser(
+    targetUserId: string,
+    adminId: string,
+  ): Promise<{ ok: true; deletedUser: StoredUser } | { ok: false; error: string }> {
+    const cleanId = targetUserId.trim();
+    if (!cleanId) {
+      return { ok: false, error: 'ID pengguna tidak valid.' };
+    }
+    if (cleanId === adminId) {
+      return { ok: false, error: 'Tidak dapat menghapus akun admin sendiri.' };
+    }
+
+    const user = await this.getUserById(cleanId);
+    if (!user) {
+      return { ok: false, error: 'Pengguna tidak ditemukan.' };
+    }
+    if (user.role === 'admin') {
+      return { ok: false, error: 'Akun dengan role Admin tidak dapat dihapus.' };
+    }
+
+    if (!this.pool) {
+      delete this.data.users[user.id];
+      if (user.email) {
+        delete this.data.emailIndex[user.email.toLowerCase()];
+      }
+      for (const [emailKey, uid] of Object.entries(this.data.emailIndex)) {
+        if (uid === user.id) delete this.data.emailIndex[emailKey];
+      }
+      if (user.username) {
+        delete this.data.usernameIndex[user.username.toLowerCase()];
+      }
+      for (const [unameKey, uid] of Object.entries(this.data.usernameIndex)) {
+        if (uid === user.id) delete this.data.usernameIndex[unameKey];
+      }
+
+      this.data.transactions = this.data.transactions.filter((t) => t.userId !== user.id);
+      this.data.matchRecords = this.data.matchRecords.filter((m) => m.userId !== user.id);
+      this.data.friendships = this.data.friendships.filter(
+        (f) => f.requesterId !== user.id && f.addresseeId !== user.id,
+      );
+      this.data.reports = this.data.reports.filter(
+        (r) => r.targetId !== user.id && r.reporterId !== user.id,
+      );
+
+      delete this.data.blocks[user.id];
+      for (const [blockerId, list] of Object.entries(this.data.blocks)) {
+        if (list.includes(user.id)) {
+          this.data.blocks[blockerId] = list.filter((id) => id !== user.id);
+        }
+      }
+      for (const other of Object.values(this.data.users)) {
+        if (other.blockedUserIds.includes(user.id)) {
+          other.blockedUserIds = other.blockedUserIds.filter((id) => id !== user.id);
+        }
+      }
+
+      this.saveJson();
+      return { ok: true, deletedUser: user };
+    }
+
+    const client = await this.pool.connect();
+    try {
+      await client.query('BEGIN');
+      await client.query('DELETE FROM user_blocks WHERE blocked_id = $1', [user.id]);
+      await client.query('DELETE FROM reports WHERE target_id = $1 OR reporter_id = $1', [user.id]);
+      await client.query('DELETE FROM users WHERE id = $1', [user.id]);
+      await client.query('COMMIT');
+    } catch (err) {
+      await client.query('ROLLBACK');
+      throw err;
+    } finally {
+      client.release();
+    }
+
+    return { ok: true, deletedUser: user };
+  }
+
   async listUsers(query?: string, limit = 50): Promise<UserProfile[]> {
     const safeLimit = Math.min(100, Math.max(1, limit));
     const q = (query ?? '').trim().replace(/^@+/, '').toLowerCase();
@@ -1213,9 +1290,17 @@ export class Database {
     onlineUserIds: Set<string>,
     limit = 20,
     getRoomPresence?: (uid: string) => PlayerRoomPresence | undefined,
+    onlineOnly = false,
   ): Promise<PublicPlayerProfile[]> {
     const safeLimit = Math.min(40, Math.max(1, limit));
     const q = sanitizeUsernameInput(query);
+    const onlineOtherIds = onlineOnly
+      ? [...onlineUserIds].filter((id) => id !== viewerId)
+      : null;
+    if (onlineOtherIds && onlineOtherIds.length === 0) {
+      return [];
+    }
+
     const [friendshipMap, blockedIds] = await Promise.all([
       this.getFriendshipMap(viewerId),
       this.getBlockedIds(viewerId),
@@ -1224,7 +1309,9 @@ export class Database {
 
     let matches: StoredUser[] = [];
     if (!this.pool) {
-      const candidates = Object.values(this.data.users).filter((u) => u.id !== viewerId);
+      const candidates = Object.values(this.data.users).filter(
+        (u) => u.id !== viewerId && (!onlineOnly || onlineUserIds.has(u.id)),
+      );
       if (!q) {
         matches = candidates
           .sort((a, b) => {
@@ -1256,30 +1343,51 @@ export class Database {
         matches = scored.map((x) => x.u);
       }
     } else if (!q) {
-      const res = await this.pool.query(
-        `SELECT * FROM users WHERE id <> $1 ORDER BY last_login_at DESC LIMIT $2`,
-        [viewerId, safeLimit],
-      );
+      const res = onlineOtherIds
+        ? await this.pool.query(
+            `SELECT * FROM users WHERE id = ANY($1::text[]) ORDER BY last_login_at DESC LIMIT $2`,
+            [onlineOtherIds, safeLimit],
+          )
+        : await this.pool.query(
+            `SELECT * FROM users WHERE id <> $1 ORDER BY last_login_at DESC LIMIT $2`,
+            [viewerId, safeLimit],
+          );
       matches = res.rows.map((r) => this.mapPgUserRow(r as Record<string, unknown>));
     } else {
       const exact = q;
       const prefix = `${q}%`;
       const contains = `%${q}%`;
-      const res = await this.pool.query(
-        `SELECT * FROM users
-         WHERE id <> $1
-           AND (LOWER(COALESCE(username, '')) LIKE $4 OR LOWER(display_name) LIKE $4)
-         ORDER BY
-           CASE
-             WHEN LOWER(COALESCE(username, '')) = $2 THEN 0
-             WHEN LOWER(COALESCE(username, '')) LIKE $3 THEN 1
-             WHEN LOWER(COALESCE(username, '')) LIKE $4 THEN 2
-             ELSE 3
-           END,
-           last_login_at DESC
-         LIMIT $5`,
-        [viewerId, exact, prefix, contains, safeLimit],
-      );
+      const res = onlineOtherIds
+        ? await this.pool.query(
+            `SELECT * FROM users
+             WHERE id = ANY($1::text[])
+               AND (LOWER(COALESCE(username, '')) LIKE $4 OR LOWER(display_name) LIKE $4)
+             ORDER BY
+               CASE
+                 WHEN LOWER(COALESCE(username, '')) = $2 THEN 0
+                 WHEN LOWER(COALESCE(username, '')) LIKE $3 THEN 1
+                 WHEN LOWER(COALESCE(username, '')) LIKE $4 THEN 2
+                 ELSE 3
+               END,
+               last_login_at DESC
+             LIMIT $5`,
+            [onlineOtherIds, exact, prefix, contains, safeLimit],
+          )
+        : await this.pool.query(
+            `SELECT * FROM users
+             WHERE id <> $1
+               AND (LOWER(COALESCE(username, '')) LIKE $4 OR LOWER(display_name) LIKE $4)
+             ORDER BY
+               CASE
+                 WHEN LOWER(COALESCE(username, '')) = $2 THEN 0
+                 WHEN LOWER(COALESCE(username, '')) LIKE $3 THEN 1
+                 WHEN LOWER(COALESCE(username, '')) LIKE $4 THEN 2
+                 ELSE 3
+               END,
+               last_login_at DESC
+             LIMIT $5`,
+            [viewerId, exact, prefix, contains, safeLimit],
+          );
       matches = res.rows.map((r) => this.mapPgUserRow(r as Record<string, unknown>));
     }
 

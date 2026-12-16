@@ -987,6 +987,19 @@ export class HoldemController {
     return true;
   }
 
+  forceRemoveUser(userId: string): boolean {
+    const room = this.getUserRoom(userId);
+    if (!room) return false;
+    const sids = this.ctx.userSockets.get(userId);
+    if (sids) {
+      for (const sid of sids) {
+        this.ctx.io.sockets.sockets.get(sid)?.leave(room.roomId);
+      }
+    }
+    this.removeMemberFromRoom(room, userId);
+    return true;
+  }
+
   private removeMemberFromRoom(room: HoldemRoom, userId: string): void {
     this.ctx.userRoomMap.delete(userId);
 

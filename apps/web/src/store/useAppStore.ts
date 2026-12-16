@@ -316,6 +316,12 @@ export const useAppStore = create<AppState>((set, get) => ({
     });
 
     socket.on('connect', () => set({ socketConnected: true, reconnecting: false }));
+    socket.on('connect_error', (err) => {
+      if (err?.message === 'UNAUTHORIZED') {
+        get().logout();
+        get().showToast('Sesi berakhir atau akun sudah tidak tersedia.');
+      }
+    });
     socket.on('disconnect', () =>
       set((s) => ({
         socketConnected: false,

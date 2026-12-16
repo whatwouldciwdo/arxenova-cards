@@ -166,16 +166,16 @@ export function LobbyScreen() {
   );
 
   const fetchSidebarPlayers = useCallback(
-    async (q: string) => {
+    async (q: string, silent = false) => {
       if (!token) return;
-      setLoadingSidebarPlayers(true);
+      if (!silent) setLoadingSidebarPlayers(true);
       try {
-        const res = await api.searchPlayers(token, q);
-        setSidebarPlayers(res.players);
+        const res = await api.searchPlayers(token, q, { onlineOnly: true });
+        setSidebarPlayers(res.players.filter((p) => p.isOnline));
       } catch {
         // handled silently
       } finally {
-        setLoadingSidebarPlayers(false);
+        if (!silent) setLoadingSidebarPlayers(false);
       }
     },
     [token],
@@ -191,7 +191,13 @@ export function LobbyScreen() {
     const timer = setTimeout(() => {
       void fetchSidebarPlayers(sidebarQuery);
     }, 220);
-    return () => clearTimeout(timer);
+    const poll = setInterval(() => {
+      void fetchSidebarPlayers(sidebarQuery, true);
+    }, 12_000);
+    return () => {
+      clearTimeout(timer);
+      clearInterval(poll);
+    };
   }, [view, sidebarTab, sidebarQuery, fetchSidebarPlayers]);
 
   useEffect(() => {
@@ -1201,26 +1207,35 @@ export function LobbyScreen() {
                     </div>
                   </div>
 
-                  {/* Sidebar Column Header (PLAYER | LV | CHIPS) */}
+                  {/* Sidebar Column Header (ONLINE PLAYER | CHIPS) */}
                   <div
-                    className={`grid grid-cols-[1fr_auto_auto] items-center gap-2 border-b border-white/8 uppercase tracking-wider text-white/45 font-semibold shrink-0 ${
+                    className={`grid grid-cols-[1fr_auto_auto] items-center gap-2 border-b border-white/8 uppercase tracking-wider text-white/55 font-semibold shrink-0 ${
                       compact ? 'px-2.5 py-1.5 text-[8px]' : 'px-3.5 py-2 text-[9px]'
                     }`}
                   >
-                    <span>{lang === 'id' ? 'Player' : 'Player'}</span>
+                    <span className="inline-flex items-center gap-1.5">
+                      <span className="w-1.5 h-1.5 rounded-full bg-[#63e6be]" aria-hidden="true" />
+                      <span>Online ({sidebarPlayers.length})</span>
+                    </span>
                     <span>Chips</span>
                     <span className="w-7 text-right">+</span>
                   </div>
 
-                  {/* Scrollable Players List */}
+                  {/* Scrollable Online Players List */}
                   <div className="flex-1 min-h-0 overflow-y-auto no-scrollbar divide-y divide-white/8">
                     {loadingSidebarPlayers ? (
-                      <p className="text-[11px] text-white/55 text-center py-6">Memuat pemain...</p>
+                      <p className="text-[11px] text-white/55 text-center py-6">
+                        {lang === 'id' ? 'Memuat pemain online...' : 'Loading online players...'}
+                      </p>
                     ) : sidebarPlayers.length === 0 ? (
                       <p className="text-[11px] text-white/55 text-center py-6 px-3">
                         {sidebarQuery.trim()
-                          ? `Tidak ada @${sidebarQuery.trim()}`
-                          : 'Belum ada pemain lain.'}
+                          ? lang === 'id'
+                            ? `Tidak ada pemain online "@${sidebarQuery.trim()}".`
+                            : `No online player matching "@${sidebarQuery.trim()}".`
+                          : lang === 'id'
+                            ? 'Belum ada pemain lain yang sedang online.'
+                            : 'No other players online right now.'}
                       </p>
                     ) : (
                       sidebarPlayers.map((p) => (
@@ -1649,7 +1664,10 @@ export function LobbyScreen() {
                       : 'text-white/45 hover:text-white/80'
                   }`}
                 >
-                  Players
+                  <span className="inline-flex items-center justify-center gap-1.5">
+                    <span className="w-1.5 h-1.5 rounded-full bg-[#63e6be]" aria-hidden="true" />
+                    <span>Online ({sidebarPlayers.length})</span>
+                  </span>
                 </button>
                 <button
                   type="button"
@@ -1684,50 +1702,74 @@ export function LobbyScreen() {
                     </div>
                   </div>
                   <div className="flex-1 min-h-0 overflow-y-auto no-scrollbar divide-y divide-white/8">
-                    {sidebarPlayers.map((p) => (
-                      <div key={p.id} className="px-3 py-2 flex items-center justify-between gap-2">
-                        <button
-                          type="button"
-                          onClick={() =>
-                            setViewedPlayer({
-                              playerId: p.id,
-                              displayName: p.displayName,
-                              username: p.username,
-                              avatar: p.avatar,
-                              chips: p.chips,
-                            })
-                          }
-                          className="min-w-0 text-left"
-                        >
-                          <p className="text-xs font-bold text-white truncate">{p.displayName}</p>
-                          <p className="text-[9px] text-[#63e6be] truncate">@{p.username}</p>
-                        </button>
-                        {p.friendshipStatus === 'friends' && p.currentRoom?.canJoin ? (
+                    {loadingSidebarPlayers ? (
+                      <p className="text-[11px] text-white/55 text-center py-6">
+                        {lang === 'id' ? 'Memuat pemain online...' : 'Loading online players...'}
+                      </p>
+                    ) : sidebarPlayers.length === 0 ? (
+                      <p className="text-[11px] text-white/55 text-center py-6 px-3">
+                        {sidebarQuery.trim()
+                          ? lang === 'id'
+                            ? `Tidak ada pemain online "@${sidebarQuery.trim()}".`
+                            : `No online player matching "@${sidebarQuery.trim()}".`
+                          : lang === 'id'
+                            ? 'Belum ada pemain lain yang sedang online.'
+                            : 'No other players online right now.'}
+                      </p>
+                    ) : (
+                      sidebarPlayers.map((p) => (
+                        <div key={p.id} className="px-3 py-2 flex items-center justify-between gap-2">
                           <button
                             type="button"
-                            data-sfx="enter_game"
                             onClick={() =>
-                              void joinRoom({ roomId: p.currentRoom!.roomId }).catch((err) =>
-                                showToast(err instanceof Error ? err.message : 'Failed to join.'),
-                              )
+                              setViewedPlayer({
+                                playerId: p.id,
+                                displayName: p.displayName,
+                                username: p.username,
+                                avatar: p.avatar,
+                                chips: p.chips,
+                              })
                             }
-                            className="ref-cta-btn-sm rounded-lg px-2.5 h-6 text-[9px] font-extrabold uppercase"
+                            className="flex items-center gap-2 min-w-0 text-left group"
                           >
-                            {p.currentRoom.status === 'playing' ? 'Wait' : 'Join'}
+                            <div className="relative shrink-0">
+                              <span className="w-7 h-7 rounded-full sculpt-orb flex items-center justify-center font-black text-[10px] text-white group-hover:brightness-110">
+                                {p.avatar}
+                              </span>
+                              <span className="absolute -bottom-0.5 -right-0.5 w-2 h-2 rounded-full border border-[#263147] bg-[#63e6be]" />
+                            </div>
+                            <div className="min-w-0">
+                              <p className="text-xs font-bold text-white truncate">{p.displayName}</p>
+                              <p className="text-[9px] text-[#63e6be] truncate">@{p.username}</p>
+                            </div>
                           </button>
-                        ) : p.friendshipStatus === 'none' ? (
-                          <button
-                            type="button"
-                            onClick={() => void handleQuickAddPlayer(p)}
-                            className="w-7 h-6 rounded-lg bg-[#63e6be]/20 border border-[#63e6be]/60 text-[#63e6be] font-black text-xs"
-                          >
-                            +
-                          </button>
-                        ) : (
-                          <span className="text-[10px] text-[#63e6be] font-bold">✓</span>
-                        )}
-                      </div>
-                    ))}
+                          {p.friendshipStatus === 'friends' && p.currentRoom?.canJoin ? (
+                            <button
+                              type="button"
+                              data-sfx="enter_game"
+                              onClick={() =>
+                                void joinRoom({ roomId: p.currentRoom!.roomId }).catch((err) =>
+                                  showToast(err instanceof Error ? err.message : 'Failed to join.'),
+                                )
+                              }
+                              className="ref-cta-btn-sm rounded-lg px-2.5 h-6 text-[9px] font-extrabold uppercase"
+                            >
+                              {p.currentRoom.status === 'playing' ? 'Wait' : 'Join'}
+                            </button>
+                          ) : p.friendshipStatus === 'none' ? (
+                            <button
+                              type="button"
+                              onClick={() => void handleQuickAddPlayer(p)}
+                              className="w-7 h-6 rounded-lg bg-[#63e6be]/20 border border-[#63e6be]/60 text-[#63e6be] font-black text-xs"
+                            >
+                              +
+                            </button>
+                          ) : (
+                            <span className="text-[10px] text-[#63e6be] font-bold">✓</span>
+                          )}
+                        </div>
+                      ))
+                    )}
                   </div>
                 </div>
               ) : (
@@ -2368,7 +2410,15 @@ export function LobbyScreen() {
       )}
 
       {showAdminModal && user.role === 'admin' && (
-        <AdminModal compact={compact} onClose={() => setShowAdminModal(false)} />
+        <AdminModal
+          compact={compact}
+          onClose={() => {
+            setShowAdminModal(false);
+            if ((view === 'rooms' || view === 'holdem') && sidebarTab === 'players') {
+              void fetchSidebarPlayers(sidebarQuery, true);
+            }
+          }}
+        />
       )}
 
       {/* Interactive Capsa Banting Tutorial & Quick Rules Modal */}

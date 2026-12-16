@@ -71,8 +71,11 @@ export const api = {
       token,
     );
   },
-  searchPlayers(token: string, q = '') {
-    const qs = q.trim() ? `?q=${encodeURIComponent(q.trim())}` : '';
+  searchPlayers(token: string, q = '', opts?: { onlineOnly?: boolean }) {
+    const params = new URLSearchParams();
+    if (q.trim()) params.set('q', q.trim());
+    if (opts?.onlineOnly) params.set('onlineOnly', 'true');
+    const qs = params.toString() ? `?${params.toString()}` : '';
     return request<{ players: PublicPlayerProfile[] }>(`/api/players/search${qs}`, {}, token);
   },
   getPlayerProfile(token: string, userId: string) {
@@ -179,6 +182,13 @@ export const api = {
     return request<{ user: UserProfile; delta: number; transaction: WalletTransaction }>(
       '/api/admin/inject-chips',
       { method: 'POST', body: JSON.stringify(input) },
+      token,
+    );
+  },
+  adminDeleteUser(token: string, targetUserId: string) {
+    return request<{ ok: true; deletedUserId: string; displayName: string; username: string }>(
+      `/api/admin/users/${encodeURIComponent(targetUserId)}`,
+      { method: 'DELETE' },
       token,
     );
   },
